@@ -150,8 +150,8 @@ func TestFormatRotationNamesAHeadFromTheEnvironment(t *testing.T) {
 
 	out := formatRotation(rot)
 
-	if line := lineWith(out, "default:"); !strings.Contains(line, "CLAUDE_CONFIG_DIR") {
-		t.Errorf("default line = %q, want it to name CLAUDE_CONFIG_DIR\n%s", line, out)
+	if line := lineWith(out, "default:"); !strings.Contains(line, "from CLAUDE_CONFIG_DIR") {
+		t.Errorf("default line = %q, want it to credit CLAUDE_CONFIG_DIR\n%s", line, out)
 	}
 }
 
@@ -164,8 +164,8 @@ func TestFormatRotationDoesNotCreditConfigTomlForClaudesDefault(t *testing.T) {
 
 	out := formatRotation(rot)
 
-	if line := lineWith(out, "default:"); strings.Contains(line, "from config.toml") {
-		t.Errorf("default line = %q, want it not to credit config.toml\n%s", line, out)
+	if line := lineWith(out, "default:"); strings.Contains(line, "from ") || !strings.Contains(line, "claude's own login, because") {
+		t.Errorf("default line = %q, want it to say claude's own login heads the rotation\n%s", line, out)
 	}
 }
 
@@ -334,5 +334,18 @@ func TestAccountShowsTheRotationAndWritesNothing(t *testing.T) {
 	}
 	if after, err := os.ReadFile(svc.Paths.Config); err != nil || string(after) != string(before) {
 		t.Errorf("config.toml = %q, %v, want it untouched", after, err)
+	}
+}
+
+func TestFormatUseInADryRunSaysWhatWouldChange(t *testing.T) {
+	use := maxUse()
+	use.Added, use.Pinned = true, true
+
+	out := formatUse(use, "/home/me/.docket/config.toml", true)
+
+	for _, done := range []string{"now heads", "from now on", "is now"} {
+		if strings.Contains(out, done) {
+			t.Errorf("dry run says %q, as if it wrote config.toml\n%s", done, out)
+		}
 	}
 }

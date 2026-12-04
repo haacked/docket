@@ -54,10 +54,16 @@ func formatUse(use session.AccountUse, path string, dryRun bool) string {
 	default:
 		fmt.Fprintf(&b, "%s is now the default account.\n", name)
 	}
-	if use.Added {
+	switch {
+	case use.Added && dryRun:
+		b.WriteString("It is not in the rotation, so it would join it at the front.\n")
+	case use.Added:
 		b.WriteString("It was not in the rotation, so it now heads it.\n")
 	}
-	if use.Pinned {
+	switch {
+	case use.Pinned && dryRun:
+		b.WriteString("config.toml would name the default from then on, so CLAUDE_CONFIG_DIR would no longer pick it.\n")
+	case use.Pinned:
 		b.WriteString("config.toml names the default from now on, so CLAUDE_CONFIG_DIR no longer picks it.\n")
 	}
 	if dryRun {

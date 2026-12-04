@@ -113,25 +113,21 @@ func (s *Service) useAccount(ctx context.Context, name string, apply bool) (Acco
 		}
 		use = AccountUse{Target: target, Added: added, Pinned: source != config.HeadFile}
 		use.Head, use.Fallbacks = config.RotationKeys(after)
-		if source == config.HeadFile && slices.Equal(dirs(before), dirs(after)) {
-			use.Unchanged = true
-			return false, nil
-		}
-		values[config.KeyClaudeConfigDir] = use.Head
-		if len(use.Fallbacks) == 0 {
-			delete(values, config.KeyClaudeFallbackConfigDirs)
-		} else {
-			values[config.KeyClaudeFallbackConfigDirs] = use.Fallbacks
+		use.Unchanged = source == config.HeadFile && slices.Equal(dirs(before), dirs(after))
+		if !use.Unchanged {
+			config.SetRotation(values, use.Head, use.Fallbacks)
 		}
 		if fresh, err = config.ParseKeys(s.Paths.Config, values); err != nil {
 			return false, err
 		}
-		return apply, nil
+		return apply && !use.Unchanged, nil
 	})
 	if err != nil {
 		return AccountUse{}, err
 	}
-	if apply && !use.Unchanged {
+	// Another process can change config.toml after this one loaded it. The
+	// report that follows then reads what this call read.
+	if apply {
 		s.Cfg = s.Cfg.Reloaded(fresh)
 	}
 	return use, nil

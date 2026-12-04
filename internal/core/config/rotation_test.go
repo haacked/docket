@@ -820,3 +820,42 @@ func TestParseKeysNamesThePathInItsError(t *testing.T) {
 		t.Errorf("error = %v, want it to name the file", err)
 	}
 }
+
+// toml decodes a key into a field without regard to case, so Load reads
+// CLAUDE_CONFIG_DIR in config.toml as claude_config_dir.
+func TestReadRotationMatchesAKeyInAnyCase(t *testing.T) {
+	rot, err := ReadRotation(map[string]any{"CLAUDE_CONFIG_DIR": "/a", "Claude_Fallback_Config_Dirs": []any{"/b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rot.Head != "/a" || !slices.Equal(rot.Fallbacks, []string{"/b"}) {
+		t.Errorf("ReadRotation = %+v, want /a then /b", rot)
+	}
+}
+
+func TestReadRotationRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
+	if _, err := ReadRotation(map[string]any{"claude_config_dir": "/a", "CLAUDE_CONFIG_DIR": "/b"}); err == nil {
+		t.Error("ReadRotation picked one of two spellings of claude_config_dir")
+	}
+}
+
+func TestSetRotationReplacesTheKeysInWhateverCaseTheFileHad(t *testing.T) {
+	values := map[string]any{"CLAUDE_CONFIG_DIR": "/a", "Claude_Fallback_Config_Dirs": []any{"/b"}, "teams": []any{"x"}}
+
+	SetRotation(values, "/b", []string{"/a"})
+
+	want := map[string]any{KeyClaudeConfigDir: "/b", KeyClaudeFallbackConfigDirs: []string{"/a"}, "teams": []any{"x"}}
+	if len(values) != len(want) || values[KeyClaudeConfigDir] != "/b" || !slices.Equal(values[KeyClaudeFallbackConfigDirs].([]string), []string{"/a"}) {
+		t.Errorf("values = %v, want %v", values, want)
+	}
+}
+
+func TestResolveAccountQuotesADirWithASpaceInItsSignInHint(t *testing.T) {
+	home, accounts := resolveFixture(t)
+
+	_, _, err := ResolveAccount("/tmp/Claude Work", accounts, filepath.Join(home, ".claude"), nil, signedInOnly())
+
+	if err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR='/tmp/Claude Work' claude") {
+		t.Errorf("error = %v, want a hint the shell can run", err)
+	}
+}

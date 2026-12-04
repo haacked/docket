@@ -832,3 +832,22 @@ func TestUseAccountAddsADirOnlyWhenClaudeHasCredentialsForItsExactSpelling(t *te
 		t.Errorf("UseAccount(%q): %v", clean, err)
 	}
 }
+
+// Another process can move the account to the head after this one loaded
+// config.toml. The report that follows the no-op must then read the file.
+func TestUseAccountReadsTheFileItFoundAlreadyChanged(t *testing.T) {
+	home := accountHome(t, "")
+	a, b := t.TempDir(), t.TempDir()
+	svc := accountService(t, home, rotationTOML(a, b))
+	signIn(t, svc, b, ownOrg, "me@home.example", "claude_max")
+	writeConfig(t, svc.Paths.Config, rotationTOML(b, a))
+
+	use := useAccount(t, svc, b)
+
+	if !use.Unchanged {
+		t.Errorf("use = %+v, want it unchanged", use)
+	}
+	if got := svc.Config().ClaudeAccounts(); !slices.Equal(got, []string{b, a}) {
+		t.Errorf("rotation = %q, want the one config.toml holds: %q", got, []string{b, a})
+	}
+}

@@ -334,7 +334,20 @@ func SaveKey(path, key string, value any) error {
 // edits them in place. When change returns true, UpdateKeys writes the keys
 // back in one rename, so a reader sees every change or none of them. It writes
 // nothing when change returns false or an error.
+//
+// A symlinked config.toml stays a symlink, because the rename replaces the file
+// it points to. UpdateKeys holds an exclusive lock on the file's directory from
+// the read to the rename, so two docket processes that update keys at once do
+// not drop each other's change.
 func UpdateKeys(path string, change func(values map[string]any) (bool, error)) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	unlock, err := lockConfig(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	values, err := readValues(path)
 	if err != nil {
 		return err

@@ -57,7 +57,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if !opts.dryRun {
+	// docket account needs no clone or scratch directory, and only a use that
+	// writes config.toml needs the home directory.
+	switch {
+	case opts.dryRun:
+	case opts.account && opts.accountUse != "":
+		if err := os.MkdirAll(paths.Home, 0o755); err != nil {
+			return err
+		}
+	case !opts.account:
 		if err := paths.EnsureDirs(); err != nil {
 			return err
 		}

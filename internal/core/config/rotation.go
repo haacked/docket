@@ -47,17 +47,61 @@ type FileRotation struct {
 	Fallbacks []string
 }
 
-// ReadRotation reads the rotation from the keys of a config.toml.
+// lookup finds the value of the key that matches name without regard to case.
+// It refuses two such keys, because the file would then set the field twice.
+func lookup(values map[string]any, name string) (any, bool, error) {
+	keys := matching(values, name)
+	switch len(keys) {
+	case 0:
+		return nil, false, nil
+	case 1:
+		return values[keys[0]], true, nil
+	}
+	return nil, false, fmt.Errorf("config.toml sets %s more than once, as %s; keep one", name, strings.Join(keys, " and "))
+}
+
+func matching(values map[string]any, name string) []string {
+	var keys []string
+	for key := range values {
+		if strings.EqualFold(key, name) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// SetRotation writes head and fallbacks into the keys of a config.toml. It
+// replaces each key in whatever case the file spelled it, and it drops the
+// fallbacks key when fallbacks is empty.
+func SetRotation(values map[string]any, head string, fallbacks []string) {
+	for _, name := range []string{KeyClaudeConfigDir, KeyClaudeFallbackConfigDirs} {
+		for _, key := range matching(values, name) {
+			delete(values, key)
+		}
+	}
+	values[KeyClaudeConfigDir] = head
+	if len(fallbacks) > 0 {
+		values[KeyClaudeFallbackConfigDirs] = fallbacks
+	}
+}
+
+// ReadRotation reads the rotation from the keys of a config.toml. It matches a
+// key without regard to case, as Load does.
 func ReadRotation(values map[string]any) (FileRotation, error) {
 	var rot FileRotation
-	if head, ok := values[KeyClaudeConfigDir]; ok {
+	head, ok, err := lookup(values, KeyClaudeConfigDir)
+	if err != nil {
+		return rot, err
+	}
+	if ok {
 		if rot.Head, ok = head.(string); !ok {
 			return rot, fmt.Errorf("%s is %v, want a string", KeyClaudeConfigDir, head)
 		}
 	}
-	fallbacks, ok := values[KeyClaudeFallbackConfigDirs]
-	if !ok {
-		return rot, nil
+	fallbacks, ok, err := lookup(values, KeyClaudeFallbackConfigDirs)
+	if err != nil || !ok {
+		return rot, err
 	}
 	list, ok := fallbacks.([]any)
 	if !ok {
@@ -154,11 +198,12 @@ func ResolveAccount(name string, accounts []Spelled, defaultDir string, emails m
 		}
 	}
 	if !signedIn(want.Dir) {
-		how := "CLAUDE_CONFIG_DIR=" + displayDir(want) + " claude"
+		// docket runs claude under Dir, the exact string claude keys the login on.
+		how := "CLAUDE_CONFIG_DIR=" + shellQuote(want.Dir) + " claude"
 		if want.Dir == "" {
 			how = "claude with CLAUDE_CONFIG_DIR unset"
 		}
-		return Spelled{}, false, fmt.Errorf("%s is not in the rotation and claude has no login there; sign it in with %s and /login first, or name one of %s", name, how, listAccounts(accounts, emails))
+		return Spelled{}, false, fmt.Errorf("%s is not in the rotation, and docket found no claude login with credentials for that exact spelling; sign it in with %s and /login first, or name one of %s", name, how, listAccounts(accounts, emails))
 	}
 	return want, true, nil
 }
@@ -215,4 +260,13 @@ func CheckSpellings(accounts []Spelled, defaultDir string) error {
 		}
 	}
 	return nil
+}
+
+// shellQuote quotes s for a POSIX shell when it holds a character the shell
+// would read.
+func shellQuote(s string) string {
+	if !strings.ContainsAny(s, " \t\n'\"\\$`;&|<>()*?[]#~!{}") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
