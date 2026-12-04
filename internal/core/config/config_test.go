@@ -1,11 +1,13 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewPathsPrefersTheArgumentThenTheEnvironment(t *testing.T) {
@@ -644,5 +646,180 @@ func TestClaudeCredentialsFileIsInsideTheConfigDir(t *testing.T) {
 func TestAConfigLoadDidNotFillInHasNoCredentialsFileForTheDefaultAccount(t *testing.T) {
 	if got := (Config{}).ClaudeCredentialsFile(""); got != "" {
 		t.Errorf("credentials file = %q, want none", got)
+	}
+}
+
+// fileState holds config.toml's bytes and mtime.
+type fileState struct {
+	data    string
+	modTime time.Time
+}
+
+// pinnedFile sets the file's mtime an hour back, so a rewrite in the same
+// clock tick still moves it.
+func pinnedFile(t *testing.T, body string) (string, fileState) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return path, stateOf(t, path)
+}
+
+func stateOf(t *testing.T, path string) fileState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fileState{data: string(data), modTime: info.ModTime()}
+}
+
+func TestUpdateKeysSetsSeveralKeysAndKeepsTheOthers(t *testing.T) {
+	isolate(t, "")
+	path, _ := pinnedFile(t, "github_user = \"haacked\"\nclaude_config_dir = \"/opt/a\"\nteams = [\"o/t\"]\n")
+	calls := 0
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		calls++
+		values["claude_config_dir"] = "/opt/b"
+		values["claude_fallback_config_dirs"] = []string{"/opt/a"}
+		return true, nil
+	})
+
+	if err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("change ran %d times, want once", calls)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/opt/b", "/opt/a"}; !slices.Equal(cfg.ClaudeAccounts(), want) {
+		t.Errorf("accounts = %q, want %q", cfg.ClaudeAccounts(), want)
+	}
+	if cfg.GitHubUser != "haacked" || !slices.Equal(cfg.Teams, []string{"o/t"}) {
+		t.Errorf("github_user, teams = %q, %q, want both kept", cfg.GitHubUser, cfg.Teams)
+	}
+}
+
+// change sees the keys as the file spells them. A default the file leaves out
+// is not among them, so the rewrite does not add it.
+func TestUpdateKeysHandsChangeTheKeysAsWritten(t *testing.T) {
+	isolate(t, "")
+	path, _ := pinnedFile(t, "claude_config_dir = \"~/.claude-work\"\n")
+	var seen map[string]any
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		seen = values
+		return false, nil
+	})
+
+	if err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+	if seen["claude_config_dir"] != "~/.claude-work" {
+		t.Errorf("claude_config_dir = %v, want the tilde spelling", seen["claude_config_dir"])
+	}
+	for _, key := range []string{"default_run", "review_code_dir", "default_engine"} {
+		if _, ok := seen[key]; ok {
+			t.Errorf("change saw %s, which the file leaves out", key)
+		}
+	}
+}
+
+func TestUpdateKeysWritesNothingWhenChangeDeclines(t *testing.T) {
+	for name, change := range map[string]func(map[string]any) (bool, error){
+		"false": func(values map[string]any) (bool, error) {
+			values["claude_config_dir"] = "/opt/b"
+			return false, nil
+		},
+		"an error": func(values map[string]any) (bool, error) {
+			values["claude_config_dir"] = "/opt/b"
+			return true, errors.New("refused")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, before := pinnedFile(t, "claude_config_dir = \"/opt/a\"\n")
+
+			_ = UpdateKeys(path, change)
+
+			if after := stateOf(t, path); after != before {
+				t.Errorf("config.toml changed: %+v, want %+v", after, before)
+			}
+		})
+	}
+}
+
+func TestUpdateKeysReturnsTheErrorChangeReturns(t *testing.T) {
+	path, _ := pinnedFile(t, "claude_config_dir = \"/opt/a\"\n")
+	refused := errors.New("refused")
+
+	err := UpdateKeys(path, func(map[string]any) (bool, error) { return true, refused })
+
+	if !errors.Is(err, refused) {
+		t.Errorf("error = %v, want %v", err, refused)
+	}
+}
+
+func TestUpdateKeysCreatesNoFileWhenChangeDeclines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	if err := UpdateKeys(path, func(map[string]any) (bool, error) { return false, nil }); err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("stat = %v, want no config.toml", err)
+	}
+}
+
+func TestUpdateKeysRefusesAFileItCannotParse(t *testing.T) {
+	path, before := pinnedFile(t, "teams = [")
+	called := false
+
+	err := UpdateKeys(path, func(map[string]any) (bool, error) {
+		called = true
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys accepted a config.toml it could not parse")
+	}
+	if called {
+		t.Error("change ran on a file UpdateKeys could not parse")
+	}
+	if after := stateOf(t, path); after != before {
+		t.Errorf("config.toml changed: %+v, want %+v", after, before)
+	}
+}
+
+// The rename leaves no temporary file beside config.toml.
+func TestUpdateKeysLeavesOnlyConfigTomlBehind(t *testing.T) {
+	path, _ := pinnedFile(t, "github_user = \"haacked\"\n")
+
+	if err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values["claude_config_dir"] = "/opt/a"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		t.Errorf("directory holds %v, want config.toml alone", entries)
 	}
 }

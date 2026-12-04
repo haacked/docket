@@ -36,6 +36,32 @@ func TestParseFlags(t *testing.T) {
 		},
 		{name: "mcp with a pull request", args: []string{"mcp", "o/r#2"}, fails: true},
 		{name: "mcp in a dry run", args: []string{"--dry-run", "mcp"}, fails: true},
+		{name: "account", args: []string{"account"}, want: flags{account: true}},
+		{name: "account use", args: []string{"account", "use", "~/.claude-work"}, want: flags{account: true, accountUse: "~/.claude-work"}},
+		{name: "account use default", args: []string{"account", "use", "default"}, want: flags{account: true, accountUse: "default"}},
+		{name: "account use an email", args: []string{"account", "use", "me@home.example"}, want: flags{account: true, accountUse: "me@home.example"}},
+		{
+			name: "account with a home",
+			args: []string{"--home", "/tmp/docket", "account"},
+			want: flags{home: "/tmp/docket", account: true},
+		},
+		{
+			name: "account use in a dry run",
+			args: []string{"--dry-run", "account", "use", "/opt/claude-max"},
+			want: flags{dryRun: true, account: true, accountUse: "/opt/claude-max"},
+		},
+		{
+			name: "account use with the dry run after it",
+			args: []string{"account", "use", "/opt/claude-max", "--dry-run"},
+			want: flags{dryRun: true, account: true, accountUse: "/opt/claude-max"},
+		},
+		{name: "account use with no account", args: []string{"account", "use"}, fails: true},
+		{name: "account use with two accounts", args: []string{"account", "use", "a", "b"}, fails: true},
+		{name: "account with an unknown verb", args: []string{"account", "foo"}, fails: true},
+		{name: "account with a pull request", args: []string{"account", "o/r#2"}, fails: true},
+		{name: "account with an engine before it", args: []string{"--engine", "claude", "account"}, fails: true},
+		{name: "account with an engine after it", args: []string{"account", "--engine", "claude"}, fails: true},
+		{name: "account use with an engine", args: []string{"account", "use", "default", "--engine", "codex"}, fails: true},
 	}
 
 	for _, tc := range tests {

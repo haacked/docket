@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"os"
@@ -57,6 +58,9 @@ type Config struct {
 	// every account before it is over a usage limit, in the order docket tries
 	// them. Load turns ~/.claude into "" here too.
 	ClaudeFallbackConfigDirs []string `toml:"claude_fallback_config_dirs"`
+	// ClaudeHeadSource says what names ClaudeConfigDir. Load fills it in. The
+	// file never sets it.
+	ClaudeHeadSource HeadSource `toml:"-"`
 	// ClaudeDefaultDir is DefaultClaudeConfigDir with the tilde expanded. Load
 	// fills it in. The file never sets it.
 	ClaudeDefaultDir string `toml:"-"`
@@ -270,11 +274,8 @@ func expand(cfg Config) Config {
 	cfg.ReviewCodeDir = ExpandHome(cmp.Or(cfg.ReviewCodeDir, DefaultReviewCodeDir))
 	cfg.CodexSessionsDir = ExpandHome(cmp.Or(cfg.CodexSessionsDir, DefaultCodexSessionsDir))
 	cfg.ClaudeDefaultDir = ExpandHome(DefaultClaudeConfigDir)
-	if cfg.ClaudeConfigDir != "" {
-		cfg.ClaudeConfigDir = accountDir(cfg.ClaudeConfigDir, cfg.ClaudeDefaultDir)
-	} else {
-		cfg.ClaudeConfigDir = ExpandHome(os.Getenv("CLAUDE_CONFIG_DIR"))
-	}
+	head, source := FileRotation{Head: cfg.ClaudeConfigDir}.head(os.Getenv("CLAUDE_CONFIG_DIR"), cfg.ClaudeDefaultDir)
+	cfg.ClaudeConfigDir, cfg.ClaudeHeadSource = head.Dir, source
 	fallbacks := make([]string, 0, len(cfg.ClaudeFallbackConfigDirs))
 	for _, dir := range cfg.ClaudeFallbackConfigDirs {
 		fallbacks = append(fallbacks, accountDir(dir, cfg.ClaudeDefaultDir))
@@ -311,6 +312,7 @@ func accountDir(dir, defaultDir string) string {
 // reads default_run only when docket starts.
 func (c Config) Reloaded(fresh Config) Config {
 	c.ClaudeConfigDir = fresh.ClaudeConfigDir
+	c.ClaudeHeadSource = fresh.ClaudeHeadSource
 	c.ClaudeFallbackConfigDirs = fresh.ClaudeFallbackConfigDirs
 	c.Teams = fresh.Teams
 	c.GitHubUser = fresh.GitHubUser
@@ -322,18 +324,52 @@ func (c Config) Reloaded(fresh Config) Config {
 // it. A default the file leaves out stays out of it. An edit to another key made
 // while docket runs survives. The rewrite drops the file's comments.
 func SaveKey(path, key string, value any) error {
+	return UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values[key] = value
+		return true, nil
+	})
+}
+
+// UpdateKeys reads config.toml as written and passes its keys to change, which
+// edits them in place. When change returns true, UpdateKeys writes the keys
+// back in one rename, so a reader sees every change or none of them. It writes
+// nothing when change returns false or an error.
+func UpdateKeys(path string, change func(values map[string]any) (bool, error)) error {
+	values, err := readValues(path)
+	if err != nil {
+		return err
+	}
+	ok, err := change(values)
+	if err != nil || !ok {
+		return err
+	}
+	return write(path, values)
+}
+
+// readValues reads config.toml as written, with no default filled in. A missing
+// file holds no key.
+func readValues(path string) (map[string]any, error) {
 	values := map[string]any{}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		if err := toml.Unmarshal(data, &values); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
+			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 	case !os.IsNotExist(err):
-		return fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	values[key] = value
-	return write(path, values)
+	return values, nil
+}
+
+// ParseKeys is Parse for the keys of a config.toml, such as the ones UpdateKeys
+// is about to write.
+func ParseKeys(path string, values map[string]any) (Config, error) {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(values); err != nil {
+		return defaults(), fmt.Errorf("encode config: %w", err)
+	}
+	return Parse(path, buf.Bytes())
 }
 
 // write replaces config.toml through a temporary file and a rename. A reader

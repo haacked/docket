@@ -60,6 +60,25 @@ When claude refuses a background review because its account is over a usage limi
 
 The dashboard's title line names the account the next review runs under, or says until when every account is over its limit. Each claude row ends with the account its session runs under. docket names an account by the email and plan it is signed in as, such as `me@example.com Max`, and by its config dir when it cannot read them.
 
+### Switching the default account
+
+`docket account` shows the rotation: the default account (the first one docket tries) and what names it, the account the next review runs under, and each account in order with the time its usage limit resets when one is in force:
+
+```
+$ docket account
+default: ~/.claude-work (me@work.example Team), from config.toml
+next review: ~/.claude-max (me@home.example Max)
+rotation:
+  1. ~/.claude-work  me@work.example Team  over its usage limit until Dec 9 2:00 AM
+  2. ~/.claude-max   me@home.example Max
+```
+
+`docket account use <account>` makes an account the default. Name it as `default` for claude's default login, as a config dir that starts with `/` or `~`, or as the email it is signed in as. docket moves that account to the front and keeps the others in their order behind it, so no account leaves the rotation, and it rewrites `claude_config_dir` and `claude_fallback_config_dirs` in `config.toml` in one write. The rewrite drops the comments in `config.toml`, as the teams screen's save does. A config dir that is not in the rotation joins it at the front, but only once claude has a login there. An email that two accounts in the rotation share is refused, so name the config dir instead. `--dry-run` prints the keys it would write and writes nothing.
+
+The default is where the rotation starts, not an override of it. While the default is over a usage limit, new reviews still run under the next account that has usage left, and they go back to the default as soon as its limit resets or its usage reading shows room. `docket account` shows both, so you can see when the next review will run somewhere else and until when. Open reviews keep the account they started under. A running dashboard or `docket mcp` picks up the new default on its next read of `config.toml`, within a couple of seconds for the dashboard and at the next tool call for the server.
+
+When `config.toml` sets no `claude_config_dir`, the default is the `CLAUDE_CONFIG_DIR` of the shell you run `docket account use` from, or claude's default login when that is unset. `use` keeps that account in the rotation behind the new default and writes `claude_config_dir`, so from then on `config.toml` names the default and `CLAUDE_CONFIG_DIR` no longer does. A claude session exports the variable of its own account, so a shell inside one can name a different default than the shell that started the dashboard. `use` refuses to run while `CLAUDE_CONFIG_DIR` names claude's own directory, such as `~/.claude`, and `config.toml` names no default, because claude reads that value as a login of its own and `config.toml` cannot tell it apart from the default login.
+
 ## Review requests
 
 `i` on the dashboard lists the open pull requests waiting on your review, from the requests that name you and from each team you choose, in three sections. Yours holds the requests that name you, the team requests you are assigned to, and any pull request docket already has an open record for. Needs a reviewer holds the team requests that no member of the team has taken, with your teammates' pull requests first. Covered by a teammate holds the ones a member of the team has taken, and its rows stay hidden until `c`. `t` on that screen lists the teams GitHub says you belong to: `space` checks a team, `enter` saves the checked ones and searches again, and `esc` goes back without saving. Listing your teams needs the `read:org` scope, which `gh auth refresh -s read:org` grants. The choice is saved to `config.toml`, which you can also edit by hand, for instance to add a team you do not belong to:
@@ -117,6 +136,8 @@ docket                                        open the dashboard
 docket https://github.com/org/repo/pull/123   open the dashboard with that PR ready to review
 docket --dry-run o/r#123                      say what would happen, start and record nothing
 docket mcp                                    serve reviews to an agent session over MCP
+docket account                                show the claude accounts and the default
+docket account use ~/.claude-work             make an account the default
 ```
 
 A pull request can be a URL, `org/repo#123`, or a bare number once `default_repo` is set in `config.toml`.
