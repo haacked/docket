@@ -56,6 +56,7 @@ func accountService(t *testing.T, home, body string) *Service {
 	t.Helper()
 	svc, paths := newService(t, &fakeGH{login: "haacked", info: prInfo()}, newFakeGit())
 	svc.Cfg.ClaudeDefaultDir = filepath.Join(home, ".claude")
+	svc.Usage = &fakeUsage{}
 	writeConfig(t, paths.Config, body)
 	mustReload(t, svc)
 	return svc
@@ -132,7 +133,7 @@ func threeAccounts(t *testing.T) (svc *Service, a, b, c string) {
 
 func useAccount(t *testing.T, svc *Service, name string) AccountUse {
 	t.Helper()
-	use, err := svc.UseAccount(name)
+	use, err := svc.UseAccount(context.Background(), name)
 	if err != nil {
 		t.Fatalf("UseAccount(%q): %v", name, err)
 	}
@@ -256,7 +257,7 @@ func TestExplainUseAccountWritesNothing(t *testing.T) {
 	svc, a, b, c := threeAccounts(t)
 	before := configFileOf(t, svc.Paths.Config)
 
-	if _, err := svc.ExplainUseAccount(c); err != nil {
+	if _, err := svc.ExplainUseAccount(context.Background(), c); err != nil {
 		t.Fatalf("ExplainUseAccount: %v", err)
 	}
 
@@ -271,7 +272,7 @@ func TestExplainUseAccountWritesNothing(t *testing.T) {
 func TestExplainUseAccountReportsWhatUseAccountDoes(t *testing.T) {
 	svc, _, _, c := threeAccounts(t)
 
-	explained, err := svc.ExplainUseAccount(c)
+	explained, err := svc.ExplainUseAccount(context.Background(), c)
 	if err != nil {
 		t.Fatalf("ExplainUseAccount: %v", err)
 	}
@@ -368,7 +369,7 @@ func TestUseAccountKeepsTheInheritedHeadAmongTheFallbacks(t *testing.T) {
 // account is.
 func TestUseAccountRefusesAnInheritedSpellingOfClaudesDir(t *testing.T) {
 	for _, env := range []string{"~/.claude", "{home}/.claude", "{home}/.claude/"} {
-		for name, call := range map[string]func(*Service, string) (AccountUse, error){
+		for name, call := range map[string]func(*Service, context.Context, string) (AccountUse, error){
 			"UseAccount":        (*Service).UseAccount,
 			"ExplainUseAccount": (*Service).ExplainUseAccount,
 		} {
@@ -380,7 +381,7 @@ func TestUseAccountRefusesAnInheritedSpellingOfClaudesDir(t *testing.T) {
 				signIn(t, svc, b, ownOrg, "me@home.example", "claude_max")
 				before := configFileOf(t, svc.Paths.Config)
 
-				_, err := call(svc, b)
+				_, err := call(svc, context.Background(), b)
 
 				if err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") {
 					t.Errorf("error = %v, want a refusal that tells the user to unset CLAUDE_CONFIG_DIR or set claude_config_dir", err)
@@ -443,7 +444,7 @@ func TestUseAccountAddsADirOutsideTheRotationOnlyWhenItIsSignedIn(t *testing.T) 
 			}
 			before := configFileOf(t, svc.Paths.Config)
 
-			use, err := svc.UseAccount(fresh)
+			use, err := svc.UseAccount(context.Background(), fresh)
 
 			if !tc.accepted {
 				if err == nil {
@@ -474,7 +475,7 @@ func TestUseDefaultAddsTheDefaultAccountOnlyWhenItIsSignedIn(t *testing.T) {
 		svc := accountService(t, home, rotationTOML(t.TempDir()))
 		before := configFileOf(t, svc.Paths.Config)
 
-		if _, err := svc.UseAccount("default"); err == nil {
+		if _, err := svc.UseAccount(context.Background(), "default"); err == nil {
 			t.Error("UseAccount added the default account with no login in ~/.claude.json")
 		}
 		if after := configFileOf(t, svc.Paths.Config); after != before {
@@ -508,7 +509,7 @@ func TestUseAccountRefusesANameItCannotPlace(t *testing.T) {
 			svc, _, _, _ := threeAccounts(t)
 			before := configFileOf(t, svc.Paths.Config)
 
-			if _, err := svc.UseAccount(name); err == nil {
+			if _, err := svc.UseAccount(context.Background(), name); err == nil {
 				t.Errorf("UseAccount(%q) succeeded", name)
 			}
 			if after := configFileOf(t, svc.Paths.Config); after != before {
@@ -549,7 +550,7 @@ func TestUseAccountAndSaveTeamsKeepEachOthersKeys(t *testing.T) {
 
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			if _, err := svc.UseAccount(c); err != nil {
+			if _, err := svc.UseAccount(context.Background(), c); err != nil {
 				t.Errorf("UseAccount: %v", err)
 			}
 		})
@@ -795,12 +796,39 @@ func TestUseAccountWritesNothingWhenTheNewKeysDoNotLoad(t *testing.T) {
 	writeConfig(t, svc.Paths.Config, rotationTOML(a, b, "claude-work"))
 	before := configFileOf(t, svc.Paths.Config)
 
-	_, err := svc.UseAccount(b)
+	_, err := svc.UseAccount(context.Background(), b)
 
 	if err == nil {
 		t.Error("UseAccount wrote a rotation with a relative account")
 	}
 	if after := configFileOf(t, svc.Paths.Config); after != before {
 		t.Errorf("config.toml changed: %+v, want %+v", after, before)
+	}
+}
+
+// claude looks up its credentials by the exact CLAUDE_CONFIG_DIR string, while
+// the path of the login file is cleaned. A dir spelled with a trailing slash
+// therefore reads the login of the clean dir but has no credentials of its
+// own. HOME reads the default account's login file the same way.
+func TestUseAccountAddsADirOnlyWhenClaudeHasCredentialsForItsExactSpelling(t *testing.T) {
+	home := accountHome(t, "")
+	b := t.TempDir()
+	svc := accountService(t, home, rotationTOML(b))
+	clean := filepath.Join(t.TempDir(), "claude-new")
+	signIn(t, svc, clean, ownOrg, "me@new.example", "claude_max")
+	signIn(t, svc, "", teamSeat, "me@work.example", "claude_team")
+	svc.Usage = &fakeUsage{creds: map[string]bool{clean: true}}
+
+	for _, typed := range []string{clean + "/", clean + "//", filepath.Dir(clean) + "/./claude-new", home} {
+		before := configFileOf(t, svc.Paths.Config)
+		if _, err := svc.UseAccount(context.Background(), typed); err == nil {
+			t.Errorf("UseAccount(%q) added a dir claude has no credentials for", typed)
+		}
+		if after := configFileOf(t, svc.Paths.Config); after != before {
+			t.Errorf("UseAccount(%q) changed config.toml", typed)
+		}
+	}
+	if _, err := svc.UseAccount(context.Background(), clean); err != nil {
+		t.Errorf("UseAccount(%q): %v", clean, err)
 	}
 }

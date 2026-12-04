@@ -21,7 +21,7 @@ func runAccount(ctx context.Context, w io.Writer, opts flags, svc *session.Servi
 		if opts.dryRun {
 			use = svc.ExplainUseAccount
 		}
-		result, err := use(opts.accountUse)
+		result, err := use(ctx, opts.accountUse)
 		if err != nil {
 			return err
 		}

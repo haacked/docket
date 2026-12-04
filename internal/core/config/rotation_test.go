@@ -520,46 +520,6 @@ func TestResolveAccountRefusesADirThatIsNotSignedIn(t *testing.T) {
 	}
 }
 
-// signedIn reads a dir's login file through a cleaned path, and claude keys its
-// credentials on the exact string, so a dir outside the rotation that is not
-// clean has no login of its own even when signedIn vouches for it.
-func TestResolveAccountRefusesAnAddedDirThatIsNotClean(t *testing.T) {
-	for _, typed := range []string{"/opt/new/", "/opt//new", "/opt/./new"} {
-		t.Run(typed, func(t *testing.T) {
-			home, accounts := resolveFixture(t)
-
-			_, _, err := ResolveAccount(typed, accounts, filepath.Join(home, ".claude"), nil, signedInAll)
-
-			if err == nil {
-				t.Fatalf("ResolveAccount(%q) added a path claude would read as another login", typed)
-			}
-			if !strings.Contains(err.Error(), "/opt/new") {
-				t.Errorf("error = %q, want the clean spelling /opt/new", err)
-			}
-		})
-	}
-}
-
-// claude keeps the default account's login at ~/.claude.json, so HOME's own
-// .claude.json is that login and not one for CLAUDE_CONFIG_DIR=$HOME.
-func TestResolveAccountRefusesTheDirThatHoldsTheDefaultLogin(t *testing.T) {
-	for _, typed := range []string{"~", "{home}"} {
-		t.Run(typed, func(t *testing.T) {
-			home, accounts := resolveFixture(t)
-			name := atHome(typed, home)
-
-			_, _, err := ResolveAccount(name, accounts, filepath.Join(home, ".claude"), nil, signedInAll)
-
-			if err == nil {
-				t.Fatalf("ResolveAccount(%q) added the dir that holds the default account's login", name)
-			}
-			if !strings.Contains(err.Error(), "default") {
-				t.Errorf("error = %q, want it to point at default", err)
-			}
-		})
-	}
-}
-
 // The default account runs with CLAUDE_CONFIG_DIR unset, so its sign-in hint
 // cannot name the variable.
 func TestResolveAccountTellsHowToSignInTheDefaultAccount(t *testing.T) {

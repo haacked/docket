@@ -72,16 +72,16 @@ type AccountUse struct {
 // keep their order after it. It rewrites claude_config_dir and
 // claude_fallback_config_dirs in one rename, so a docket that reloads the file
 // never reads half the change.
-func (s *Service) UseAccount(name string) (AccountUse, error) {
-	return s.useAccount(name, true)
+func (s *Service) UseAccount(ctx context.Context, name string) (AccountUse, error) {
+	return s.useAccount(ctx, name, true)
 }
 
 // ExplainUseAccount is UseAccount for a dry run. It writes nothing.
-func (s *Service) ExplainUseAccount(name string) (AccountUse, error) {
-	return s.useAccount(name, false)
+func (s *Service) ExplainUseAccount(ctx context.Context, name string) (AccountUse, error) {
+	return s.useAccount(ctx, name, false)
 }
 
-func (s *Service) useAccount(name string, apply bool) (AccountUse, error) {
+func (s *Service) useAccount(ctx context.Context, name string, apply bool) (AccountUse, error) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	cfg := s.Cfg
@@ -97,8 +97,11 @@ func (s *Service) useAccount(name string, apply bool) (AccountUse, error) {
 		for _, a := range before {
 			emails[a.Dir] = account.ReadProfile(cfg.ClaudeLoginFile(a.Dir)).Email
 		}
+		// claude looks up its credentials by the exact CLAUDE_CONFIG_DIR string,
+		// while the login file's path is cleaned. /x/ therefore shares the login
+		// file of /x and has credentials of its own, which may not exist.
 		signedIn := func(dir string) bool {
-			return account.ReadLogin(cfg.ClaudeLoginFile(dir)) != account.Login{}
+			return account.ReadLogin(cfg.ClaudeLoginFile(dir)) != account.Login{} && s.Usage != nil && s.Usage.SignedIn(ctx, dir)
 		}
 		target, added, err := config.ResolveAccount(name, before, cfg.ClaudeDefaultDir, emails, signedIn)
 		if err != nil {
