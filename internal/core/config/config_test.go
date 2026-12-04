@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -921,27 +920,6 @@ func TestUpdateKeysRefusesADanglingSymlink(t *testing.T) {
 	}
 }
 
-func TestUpdateKeysKeepsTheFilesMode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte("github_user = \"haacked\"\n"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o640); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := UpdateKeys(path, func(values map[string]any) (bool, error) {
-		values["default_repo"] = "PostHog/posthog"
-		return true, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
-		t.Errorf("mode = %v, %v, want 0640", info.Mode().Perm(), err)
-	}
-}
-
 // toml fills a field from a key in any case, in the order Go iterates a map,
 // so a key set twice in different case would pick one value at random.
 func TestParseRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
@@ -1029,36 +1007,19 @@ func TestParseIgnoresTablesThatSetNoDocketKey(t *testing.T) {
 	}
 }
 
-// statInfo is a FileInfo for a file with mode and group gid.
-type statInfo struct {
-	os.FileInfo
-	mode fs.FileMode
-	gid  uint32
-}
-
-func (s statInfo) Mode() fs.FileMode { return s.mode }
-func (s statInfo) Sys() any          { return &syscall.Stat_t{Gid: s.gid} }
-
-func TestKeepModeGivesNoGroupAccessUnderAnotherGroup(t *testing.T) {
-	groups, err := os.Getgroups()
-	if err != nil {
-		t.Fatal(err)
-	}
-	foreign := uint32(54321)
-	for slices.Contains(groups, int(foreign)) {
-		foreign++
-	}
-	f, err := os.CreateTemp(t.TempDir(), "keep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	if err := keepMode(f, statInfo{mode: 0o664, gid: foreign}); err != nil {
+// SaveKey replaces another spelling only of a key that sets a field of Config,
+// because toml reads only those keys without regard to case.
+func TestSaveKeyKeepsAnotherSpellingOfAKeyDocketDoesNotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("View = 1\nview = 2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if info, err := f.Stat(); err != nil || info.Mode().Perm() != 0o604 {
-		t.Errorf("mode = %v, %v, want 0604 with the group bits dropped", info.Mode().Perm(), err)
+	if err := SaveKey(path, "view", 3); err != nil {
+		t.Fatal(err)
+	}
+
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "View = 1") {
+		t.Errorf("config.toml = %q, want View = 1 kept", data)
 	}
 }

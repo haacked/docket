@@ -11,18 +11,6 @@ import (
 	"syscall"
 )
 
-// keepMode gives f the permission bits of info, the file f replaces. Group bits
-// apply only while f keeps that file's group. When docket cannot set that group,
-// f gets no group access.
-func keepMode(f *os.File, info os.FileInfo) error {
-	mode := info.Mode().Perm()
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || f.Chown(-1, int(st.Gid)) != nil {
-		mode &^= 0o070
-	}
-	return f.Chmod(mode)
-}
-
 // lockConfig takes an exclusive lock on the directory that holds path and
 // returns the function that releases it. The lock is on the directory because
 // the rename that writes path replaces the file. A directory that does not

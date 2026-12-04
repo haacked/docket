@@ -4,9 +4,7 @@ package config
 import (
 	"bytes"
 	"cmp"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -352,7 +350,9 @@ func (c Config) Reloaded(fresh Config) Config {
 // while docket runs survives. The rewrite drops the file's comments.
 func SaveKey(path, key string, value any) error {
 	return UpdateKeys(path, func(values map[string]any) (bool, error) {
-		deleteKey(values, key)
+		if slices.Contains(fileKeys, key) {
+			deleteKey(values, key)
+		}
 		values[key] = value
 		return true, nil
 	})
@@ -456,19 +456,6 @@ func write(path string, v map[string]any) error {
 	if err := toml.NewEncoder(f).Encode(v); err != nil {
 		f.Close()
 		return fmt.Errorf("encode config: %w", err)
-	}
-	// CreateTemp makes the file 0600. A config.toml shared with other users
-	// keeps the mode it had.
-	info, err := os.Stat(path)
-	switch {
-	case err == nil:
-		if err := keepMode(f, info); err != nil {
-			f.Close()
-			return fmt.Errorf("set the mode of the temp config: %w", err)
-		}
-	case !errors.Is(err, fs.ErrNotExist):
-		f.Close()
-		return fmt.Errorf("stat %s: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close temp config: %w", err)
