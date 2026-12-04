@@ -925,3 +925,47 @@ func TestWouldClearOnlyWhenALimitInForceIsReleased(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitedUntilIsZeroWhenNoLimitApplies(t *testing.T) {
+	limits := []Limit{{Account: personal, At: at(0), Until: at(60)}}
+
+	if got := LimitedUntil(automation, Login{}, limits); !got.IsZero() {
+		t.Errorf("LimitedUntil = %v, want zero for an account no limit names", got)
+	}
+}
+
+func TestLimitedUntilIsTheLatestResetOfTheLimitsThatApply(t *testing.T) {
+	limits := []Limit{
+		{Account: automation, At: at(0), Until: at(300)},
+		{Account: automation, At: at(10), Until: at(60)},
+		{Account: personal, At: at(0), Until: at(900)},
+	}
+
+	if got := LimitedUntil(automation, Login{}, limits); !got.Equal(at(300)) {
+		t.Errorf("LimitedUntil = %v, want %v", got, at(300))
+	}
+}
+
+// The account command shows each account's limit, so a released limit must
+// not show.
+func TestLimitedUntilSkipsALimitAClearReleased(t *testing.T) {
+	limits := []Limit{
+		{Account: automation, At: at(0), Until: at(300)},
+		{Account: automation, At: at(5), Clear: true},
+	}
+
+	if got := LimitedUntil(automation, Login{}, limits); !got.IsZero() {
+		t.Errorf("LimitedUntil = %v, want zero after the clear", got)
+	}
+}
+
+// claude counts usage per login, so a limit recorded through one dir shows on
+// every dir signed in to the same login.
+func TestLimitedUntilReadsALimitRecordedThroughATwinDir(t *testing.T) {
+	seat := Login{AccountUUID: "4f6f73cc-a2c3-4aef-adfd-615b0d6ede86", OrganizationUUID: "b94d544b-7e01-43e9-9fa2-0f99539bc5d1"}
+	limits := []Limit{{Account: automation, Login: seat, At: at(0), Until: at(300)}}
+
+	if got := LimitedUntil(work, seat, limits); !got.Equal(at(300)) {
+		t.Errorf("LimitedUntil = %v, want %v through the shared login", got, at(300))
+	}
+}

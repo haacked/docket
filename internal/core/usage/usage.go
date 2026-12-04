@@ -28,6 +28,9 @@ const usageURL = "https://api.anthropic.com/api/oauth/usage"
 // to. dir is "" for claude's default account.
 type Reader interface {
 	Read(ctx context.Context, dir string) (Reading, error)
+	// SignedIn reports whether claude keeps credentials for dir, looked up by
+	// the exact string the way claude looks them up.
+	SignedIn(ctx context.Context, dir string) bool
 }
 
 // Reading is the usage the endpoint reported.
@@ -116,6 +119,13 @@ func (c *Client) Read(ctx context.Context, dir string) (Reading, error) {
 		return Reading{}, errors.New("the account's access token expired")
 	}
 	return c.fetch(ctx, creds.AccessToken)
+}
+
+// SignedIn reports whether claude keeps credentials for dir. It reads them
+// where Read does and refreshes nothing.
+func (c *Client) SignedIn(ctx context.Context, dir string) bool {
+	_, ok := c.credentials(ctx, dir)
+	return ok
 }
 
 // oauth is the part of claude's stored credentials that the client reads.

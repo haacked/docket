@@ -662,3 +662,26 @@ func TestTheTokenStaysOutOfErrorsAndCommandLines(t *testing.T) {
 		})
 	}
 }
+
+func TestSignedInReportsWhetherClaudeKeepsCredentialsForTheDir(t *testing.T) {
+	e := serve(t, http.StatusOK, recovered)
+	found := keychain(valid)
+	if !newClient(e, found).SignedIn(context.Background(), "/Users/me/.claude-max/") {
+		t.Error("SignedIn = false with a keychain item for the dir")
+	}
+	sum := sha256.Sum256([]byte("/Users/me/.claude-max/"))
+	service := "Claude Code-credentials-" + hex.EncodeToString(sum[:])[:8]
+	if lookups := commands(found, "security"); len(lookups) != 1 || !slices.Contains(lookups[0].Args, service) {
+		t.Errorf("security calls = %v, want one for %q, the item claude names for the exact string", found.Lines(), service)
+	}
+	runner := noKeychainItem()
+	if newClient(e, runner).SignedIn(context.Background(), "/Users/me/.claude-max/") {
+		t.Error("SignedIn = true with no keychain item and no credentials file")
+	}
+	if n := len(commands(runner, "claude")); n != 0 {
+		t.Errorf("%d claude calls, want SignedIn to refresh nothing", n)
+	}
+	if got := e.tokens(); len(got) != 0 {
+		t.Errorf("SignedIn sent %d requests, want none", len(got))
+	}
+}

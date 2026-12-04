@@ -65,15 +65,28 @@ func (s *Service) NextAccount(ctx context.Context) (account.Choice, error) {
 // change when a reading that kept an account ahead of it limited expires, so
 // Recheck is no later than that.
 func (s *Service) pick(ctx context.Context, limits []account.Limit) account.Choice {
-	accounts := s.Config().ClaudeAccounts()
+	choice, _ := s.rotate(ctx, s.Config().ClaudeAccounts(), limits)
+	return choice
+}
+
+// rotate is pick for accounts. It also returns when the limit in force on each
+// account resets, after the live readings, for the accounts that have one.
+func (s *Service) rotate(ctx context.Context, accounts []string, limits []account.Limit) (account.Choice, map[string]time.Time) {
 	logins := make(map[string]account.Login, len(accounts))
 	for _, dir := range accounts {
 		logins[dir] = s.claudeLogin(dir)
 	}
 	limits, expires := s.withLive(ctx, accounts, logins, limits)
-	choice := account.Pick(accounts, logins, limits, s.now())
+	now := s.now()
+	choice := account.Pick(accounts, logins, limits, now)
 	choice.Recheck = soonest(choice.Recheck, expires)
-	return choice
+	resets := map[string]time.Time{}
+	for _, dir := range accounts {
+		if reset := account.LimitedUntil(dir, logins[dir], limits); reset.After(now) {
+			resets[dir] = reset
+		}
+	}
+	return choice, resets
 }
 
 // soonest is the earlier of a and b, where a zero time stands for none.

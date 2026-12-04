@@ -29,6 +29,13 @@ type fakeUsage struct {
 	started chan string
 	// gate, when set, holds every reading until the test closes it.
 	gate chan struct{}
+	// creds, when set, names the dirs claude keeps credentials for. When it
+	// is nil, every dir has them.
+	creds map[string]bool
+}
+
+func (f *fakeUsage) SignedIn(_ context.Context, dir string) bool {
+	return f.creds == nil || f.creds[dir]
 }
 
 func (f *fakeUsage) Read(_ context.Context, dir string) (usage.Reading, error) {

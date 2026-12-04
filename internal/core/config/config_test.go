@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestNewPathsPrefersTheArgumentThenTheEnvironment(t *testing.T) {
@@ -644,5 +647,379 @@ func TestClaudeCredentialsFileIsInsideTheConfigDir(t *testing.T) {
 func TestAConfigLoadDidNotFillInHasNoCredentialsFileForTheDefaultAccount(t *testing.T) {
 	if got := (Config{}).ClaudeCredentialsFile(""); got != "" {
 		t.Errorf("credentials file = %q, want none", got)
+	}
+}
+
+// fileState holds config.toml's bytes and mtime.
+type fileState struct {
+	data    string
+	modTime time.Time
+}
+
+// pinnedFile sets the file's mtime an hour back, so a rewrite in the same
+// clock tick still moves it.
+func pinnedFile(t *testing.T, body string) (string, fileState) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return path, stateOf(t, path)
+}
+
+func stateOf(t *testing.T, path string) fileState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fileState{data: string(data), modTime: info.ModTime()}
+}
+
+func TestUpdateKeysSetsSeveralKeysAndKeepsTheOthers(t *testing.T) {
+	isolate(t, "")
+	path, _ := pinnedFile(t, "github_user = \"haacked\"\nclaude_config_dir = \"/opt/a\"\nteams = [\"o/t\"]\n")
+	calls := 0
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		calls++
+		values["claude_config_dir"] = "/opt/b"
+		values["claude_fallback_config_dirs"] = []string{"/opt/a"}
+		return true, nil
+	})
+
+	if err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("change ran %d times, want once", calls)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/opt/b", "/opt/a"}; !slices.Equal(cfg.ClaudeAccounts(), want) {
+		t.Errorf("accounts = %q, want %q", cfg.ClaudeAccounts(), want)
+	}
+	if cfg.GitHubUser != "haacked" || !slices.Equal(cfg.Teams, []string{"o/t"}) {
+		t.Errorf("github_user, teams = %q, %q, want both kept", cfg.GitHubUser, cfg.Teams)
+	}
+}
+
+// change sees the keys as the file spells them. A default the file leaves out
+// is not among them, so the rewrite does not add it.
+func TestUpdateKeysHandsChangeTheKeysAsWritten(t *testing.T) {
+	isolate(t, "")
+	path, _ := pinnedFile(t, "claude_config_dir = \"~/.claude-work\"\n")
+	var seen map[string]any
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		seen = values
+		return false, nil
+	})
+
+	if err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+	if seen["claude_config_dir"] != "~/.claude-work" {
+		t.Errorf("claude_config_dir = %v, want the tilde spelling", seen["claude_config_dir"])
+	}
+	for _, key := range []string{"default_run", "review_code_dir", "default_engine"} {
+		if _, ok := seen[key]; ok {
+			t.Errorf("change saw %s, which the file leaves out", key)
+		}
+	}
+}
+
+func TestUpdateKeysWritesNothingWhenChangeDeclines(t *testing.T) {
+	for name, change := range map[string]func(map[string]any) (bool, error){
+		"false": func(values map[string]any) (bool, error) {
+			values["claude_config_dir"] = "/opt/b"
+			return false, nil
+		},
+		"an error": func(values map[string]any) (bool, error) {
+			values["claude_config_dir"] = "/opt/b"
+			return true, errors.New("refused")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, before := pinnedFile(t, "claude_config_dir = \"/opt/a\"\n")
+
+			_ = UpdateKeys(path, change)
+
+			if after := stateOf(t, path); after != before {
+				t.Errorf("config.toml changed: %+v, want %+v", after, before)
+			}
+		})
+	}
+}
+
+func TestUpdateKeysReturnsTheErrorChangeReturns(t *testing.T) {
+	path, _ := pinnedFile(t, "claude_config_dir = \"/opt/a\"\n")
+	refused := errors.New("refused")
+
+	err := UpdateKeys(path, func(map[string]any) (bool, error) { return true, refused })
+
+	if !errors.Is(err, refused) {
+		t.Errorf("error = %v, want %v", err, refused)
+	}
+}
+
+func TestUpdateKeysCreatesNoFileWhenChangeDeclines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	if err := UpdateKeys(path, func(map[string]any) (bool, error) { return false, nil }); err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("stat = %v, want no config.toml", err)
+	}
+}
+
+func TestUpdateKeysRefusesAFileItCannotParse(t *testing.T) {
+	path, before := pinnedFile(t, "teams = [")
+	called := false
+
+	err := UpdateKeys(path, func(map[string]any) (bool, error) {
+		called = true
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys accepted a config.toml it could not parse")
+	}
+	if called {
+		t.Error("change ran on a file UpdateKeys could not parse")
+	}
+	if after := stateOf(t, path); after != before {
+		t.Errorf("config.toml changed: %+v, want %+v", after, before)
+	}
+}
+
+// The rename leaves no temporary file beside config.toml.
+func TestUpdateKeysLeavesOnlyConfigTomlBehind(t *testing.T) {
+	path, _ := pinnedFile(t, "github_user = \"haacked\"\n")
+
+	if err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values["claude_config_dir"] = "/opt/a"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("UpdateKeys: %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		t.Errorf("directory holds %v, want config.toml alone", entries)
+	}
+}
+
+func TestUpdateKeysHoldsOffASecondUpdateUntilTheFirstWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("github_user = \"haacked\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	ran := make(chan struct{})
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		// flock conflicts between two open descriptions of the directory, as it
+		// does between two processes. A lock local to this process would not.
+		dir, err := os.Open(filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Errorf("flock on the config directory = %v, want it held by UpdateKeys", err)
+		}
+		go func() {
+			second <- UpdateKeys(path, func(values map[string]any) (bool, error) {
+				close(ran)
+				values["teams"] = []string{"PostHog/b"}
+				return true, nil
+			})
+		}()
+		select {
+		case <-ran:
+			t.Error("a second UpdateKeys read config.toml before the first wrote it")
+		case <-time.After(100 * time.Millisecond):
+		}
+		values["default_repo"] = "PostHog/a"
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"PostHog/a", "PostHog/b"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("config.toml = %q, want both updates, %q missing", data, want)
+		}
+	}
+}
+
+func TestUpdateKeysWritesThroughASymlinkedConfig(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	if err := os.WriteFile(target, []byte("github_user = \"haacked\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UpdateKeys(link, func(values map[string]any) (bool, error) {
+		values["default_repo"] = "PostHog/posthog"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("config.toml is no longer a symlink: %v, %v", info, err)
+	}
+	if data, _ := os.ReadFile(target); !strings.Contains(string(data), "PostHog/posthog") {
+		t.Errorf("target = %q, want the update", data)
+	}
+}
+
+func TestUpdateKeysRefusesADanglingSymlink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.toml"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	err := UpdateKeys(link, func(values map[string]any) (bool, error) {
+		values["default_repo"] = "PostHog/posthog"
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys wrote through a symlink whose target is missing")
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("config.toml is no longer a symlink: %v, %v", info, err)
+	}
+}
+
+// toml fills a field from a key in any case, in the order Go iterates a map,
+// so a key set twice in different case would pick one value at random.
+func TestParseRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
+	isolate(t, "")
+	body := "claude_config_dir = \"/a\"\nCLAUDE_CONFIG_DIR = \"/b\"\n"
+
+	_, err := Parse("config.toml", []byte(body))
+
+	if err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") || !strings.Contains(err.Error(), "claude_config_dir") {
+		t.Errorf("Parse = %v, want a refusal that names both spellings", err)
+	}
+}
+
+func TestUpdateKeysRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("teams = [\"a\"]\nTeams = [\"b\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) { return true, nil })
+
+	if err == nil {
+		t.Error("UpdateKeys rewrote a config.toml that sets teams twice")
+	}
+}
+
+func TestSaveKeyReplacesAKeyTheFileSpellsInAnotherCase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("Teams = [\"org/one\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveKey(path, "teams", []string{"org/two"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after the save: %v", err)
+	}
+	if !slices.Equal(cfg.Teams, []string{"org/two"}) {
+		t.Errorf("teams = %q, want the saved org/two", cfg.Teams)
+	}
+}
+
+func TestUpdateKeysRefusesAChangeThatSetsAKeyTwice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("teams = [\"a\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values["Teams"] = []string{"b"}
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys wrote a config.toml that sets teams twice")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Errorf("config.toml = %q, want it unchanged", after)
+	}
+}
+
+// toml matches a key to a field through strings.EqualFold, which folds the
+// long s (U+017F) to s, while strings.ToLower keeps the two apart.
+func TestParseRefusesAKeyTwiceUnderUnicodeFolding(t *testing.T) {
+	isolate(t, "")
+	body := "claude_fallback_config_dirs = [\"/b\"]\n\"claude_fallback_config_dir\u017f\" = [\"/c\"]\n"
+
+	if _, err := Parse("config.toml", []byte(body)); err == nil {
+		t.Error("Parse read a fallback list spelled twice")
+	}
+}
+
+func TestParseIgnoresTablesThatSetNoDocketKey(t *testing.T) {
+	isolate(t, "")
+	body := "claude_config_dir = \"/a\"\n[Work]\nx = 1\n[work]\nx = 2\n"
+
+	cfg, err := Parse("config.toml", []byte(body))
+
+	if err != nil || cfg.ClaudeConfigDir != "/a" {
+		t.Errorf("Parse = %q, %v, want /a", cfg.ClaudeConfigDir, err)
+	}
+}
+
+// SaveKey replaces another spelling only of a key that sets a field of Config,
+// because toml reads only those keys without regard to case.
+func TestSaveKeyKeepsAnotherSpellingOfAKeyDocketDoesNotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("View = 1\nview = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveKey(path, "view", 3); err != nil {
+		t.Fatal(err)
+	}
+
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "View = 1") {
+		t.Errorf("config.toml = %q, want View = 1 kept", data)
 	}
 }

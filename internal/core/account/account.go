@@ -106,7 +106,7 @@ func (c Choice) Limited() bool {
 func Pick(accounts []string, logins map[string]Login, limits []Limit, now time.Time) Choice {
 	var soonest Choice
 	for _, candidate := range accounts {
-		until := reset(candidate, logins[candidate], limits)
+		until := LimitedUntil(candidate, logins[candidate], limits)
 		if !until.After(now) {
 			return Choice{Account: candidate, Recheck: soonest.Until}
 		}
@@ -121,12 +121,13 @@ func Pick(accounts []string, logins map[string]Login, limits []Limit, now time.T
 // Limited reports whether account, which is signed in to login, is over a
 // limit at now.
 func Limited(account string, login Login, limits []Limit, now time.Time) bool {
-	return reset(account, login, limits).After(now)
+	return LimitedUntil(account, login, limits).After(now)
 }
 
-// reset is when the last of the limits that apply to account resets. A limit
-// that a clear releases does not count.
-func reset(account string, login Login, limits []Limit) time.Time {
+// LimitedUntil is when the last of the limits that apply to account, which is
+// signed in to login, resets. A limit that a clear releases does not count. It
+// is zero when no limit applies.
+func LimitedUntil(account string, login Login, limits []Limit) time.Time {
 	var until time.Time
 	for _, limit := range limits {
 		if !limit.Clear && limit.AppliesTo(account, login) && limit.Until.After(until) && !released(limit, limits) {
@@ -149,11 +150,15 @@ func WouldClear(account string, login Login, at time.Time, limits []Limit, now t
 	return false
 }
 
-// Name is how docket shows an account dir: "default" for claude's default
+// DefaultName is how docket names claude's default account, in what it shows
+// and in what docket account use takes.
+const DefaultName = "default"
+
+// Name is how docket shows an account dir: DefaultName for claude's default
 // account, and otherwise the dir with the home directory written as ~.
 func Name(dir string) string {
 	if dir == "" {
-		return "default"
+		return DefaultName
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if rest, ok := strings.CutPrefix(dir, home+string(filepath.Separator)); ok {
