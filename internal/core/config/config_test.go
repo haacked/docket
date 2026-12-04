@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -964,5 +965,100 @@ func TestUpdateKeysRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
 
 	if err == nil {
 		t.Error("UpdateKeys rewrote a config.toml that sets teams twice")
+	}
+}
+
+func TestSaveKeyReplacesAKeyTheFileSpellsInAnotherCase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("Teams = [\"org/one\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveKey(path, "teams", []string{"org/two"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after the save: %v", err)
+	}
+	if !slices.Equal(cfg.Teams, []string{"org/two"}) {
+		t.Errorf("teams = %q, want the saved org/two", cfg.Teams)
+	}
+}
+
+func TestUpdateKeysRefusesAChangeThatSetsAKeyTwice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("teams = [\"a\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values["Teams"] = []string{"b"}
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys wrote a config.toml that sets teams twice")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Errorf("config.toml = %q, want it unchanged", after)
+	}
+}
+
+// toml matches a key to a field through strings.EqualFold, which folds the
+// long s (U+017F) to s, while strings.ToLower keeps the two apart.
+func TestParseRefusesAKeyTwiceUnderUnicodeFolding(t *testing.T) {
+	isolate(t, "")
+	body := "claude_fallback_config_dirs = [\"/b\"]\n\"claude_fallback_config_dir\u017f\" = [\"/c\"]\n"
+
+	if _, err := Parse("config.toml", []byte(body)); err == nil {
+		t.Error("Parse read a fallback list spelled twice")
+	}
+}
+
+func TestParseIgnoresTablesThatSetNoDocketKey(t *testing.T) {
+	isolate(t, "")
+	body := "claude_config_dir = \"/a\"\n[Work]\nx = 1\n[work]\nx = 2\n"
+
+	cfg, err := Parse("config.toml", []byte(body))
+
+	if err != nil || cfg.ClaudeConfigDir != "/a" {
+		t.Errorf("Parse = %q, %v, want /a", cfg.ClaudeConfigDir, err)
+	}
+}
+
+// statInfo is a FileInfo for a file with mode and group gid.
+type statInfo struct {
+	os.FileInfo
+	mode fs.FileMode
+	gid  uint32
+}
+
+func (s statInfo) Mode() fs.FileMode { return s.mode }
+func (s statInfo) Sys() any          { return &syscall.Stat_t{Gid: s.gid} }
+
+func TestKeepModeGivesNoGroupAccessUnderAnotherGroup(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := uint32(54321)
+	for slices.Contains(groups, int(foreign)) {
+		foreign++
+	}
+	f, err := os.CreateTemp(t.TempDir(), "keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if err := keepMode(f, statInfo{mode: 0o664, gid: foreign}); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := f.Stat(); err != nil || info.Mode().Perm() != 0o604 {
+		t.Errorf("mode = %v, %v, want 0604 with the group bits dropped", info.Mode().Perm(), err)
 	}
 }

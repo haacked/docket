@@ -71,11 +71,8 @@ func matching(values map[string]any, name string) []string {
 // replaces each key in whatever case the file spelled it, and it drops the
 // fallbacks key when fallbacks is empty.
 func SetRotation(values map[string]any, head string, fallbacks []string) {
-	for _, name := range []string{KeyClaudeConfigDir, KeyClaudeFallbackConfigDirs} {
-		for _, key := range matching(values, name) {
-			delete(values, key)
-		}
-	}
+	deleteKey(values, KeyClaudeConfigDir)
+	deleteKey(values, KeyClaudeFallbackConfigDirs)
 	values[KeyClaudeConfigDir] = head
 	if len(fallbacks) > 0 {
 		values[KeyClaudeFallbackConfigDirs] = fallbacks

@@ -4,9 +4,12 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -224,26 +227,20 @@ func Parse(path string, data []byte) (Config, error) {
 	return checkDirs(path, expand(cfg))
 }
 
-// checkKeyCase refuses a key that values sets more than once in different
-// case. toml fills a field from a key in any case, in the order Go iterates the
-// map, so such a file would set the field to either value.
+// checkKeyCase refuses a docket key that values sets more than once. toml
+// matches a key to a field through strings.EqualFold, in the order Go iterates
+// the map, so such a file would set the field to either value. Keys that name
+// no field are left alone, because the decoder ignores them.
 func checkKeyCase(path string, values map[string]any) error {
-	spellings := map[string][]string{}
-	for key := range values {
-		lower := strings.ToLower(key)
-		spellings[lower] = append(spellings[lower], key)
-	}
 	var twice []string
-	for _, keys := range spellings {
-		if len(keys) > 1 {
-			slices.Sort(keys)
+	for _, field := range fileKeys {
+		if keys := matching(values, field); len(keys) > 1 {
 			twice = append(twice, strings.Join(keys, " and "))
 		}
 	}
 	if len(twice) == 0 {
 		return nil
 	}
-	slices.Sort(twice)
 	return fmt.Errorf("%s sets a key more than once in different case (%s); keep one spelling", path, strings.Join(twice, "; "))
 }
 
@@ -355,9 +352,30 @@ func (c Config) Reloaded(fresh Config) Config {
 // while docket runs survives. The rewrite drops the file's comments.
 func SaveKey(path, key string, value any) error {
 	return UpdateKeys(path, func(values map[string]any) (bool, error) {
+		deleteKey(values, key)
 		values[key] = value
 		return true, nil
 	})
+}
+
+// fileKeys are the keys of config.toml that set a field of Config.
+var fileKeys = func() []string {
+	var keys []string
+	t := reflect.TypeFor[Config]()
+	for i := range t.NumField() {
+		if key, _, _ := strings.Cut(t.Field(i).Tag.Get("toml"), ","); key != "" && key != "-" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}()
+
+// deleteKey removes every key of values that matches name without regard to
+// case.
+func deleteKey(values map[string]any, name string) {
+	for _, key := range matching(values, name) {
+		delete(values, key)
+	}
 }
 
 // UpdateKeys reads config.toml as written and passes its keys to change, which
@@ -388,6 +406,9 @@ func UpdateKeys(path string, change func(values map[string]any) (bool, error)) e
 	}
 	ok, err := change(values)
 	if err != nil || !ok {
+		return err
+	}
+	if err := checkKeyCase(path, values); err != nil {
 		return err
 	}
 	return write(path, values)
@@ -436,15 +457,21 @@ func write(path string, v map[string]any) error {
 		f.Close()
 		return fmt.Errorf("encode config: %w", err)
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close temp config: %w", err)
-	}
 	// CreateTemp makes the file 0600. A config.toml shared with other users
 	// keeps the mode it had.
-	if info, err := os.Stat(path); err == nil {
-		if err := os.Chmod(tmp, info.Mode().Perm()); err != nil {
-			return fmt.Errorf("chmod temp config: %w", err)
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		if err := keepMode(f, info); err != nil {
+			f.Close()
+			return fmt.Errorf("set the mode of the temp config: %w", err)
 		}
+	case !errors.Is(err, fs.ErrNotExist):
+		f.Close()
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp config: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
