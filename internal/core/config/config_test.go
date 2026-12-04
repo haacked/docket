@@ -940,3 +940,29 @@ func TestUpdateKeysKeepsTheFilesMode(t *testing.T) {
 		t.Errorf("mode = %v, %v, want 0640", info.Mode().Perm(), err)
 	}
 }
+
+// toml fills a field from a key in any case, in the order Go iterates a map,
+// so a key set twice in different case would pick one value at random.
+func TestParseRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
+	isolate(t, "")
+	body := "claude_config_dir = \"/a\"\nCLAUDE_CONFIG_DIR = \"/b\"\n"
+
+	_, err := Parse("config.toml", []byte(body))
+
+	if err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR") || !strings.Contains(err.Error(), "claude_config_dir") {
+		t.Errorf("Parse = %v, want a refusal that names both spellings", err)
+	}
+}
+
+func TestUpdateKeysRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("teams = [\"a\"]\nTeams = [\"b\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := UpdateKeys(path, func(values map[string]any) (bool, error) { return true, nil })
+
+	if err == nil {
+		t.Error("UpdateKeys rewrote a config.toml that sets teams twice")
+	}
+}

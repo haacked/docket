@@ -48,16 +48,12 @@ type FileRotation struct {
 }
 
 // lookup finds the value of the key that matches name without regard to case.
-// It refuses two such keys, because the file would then set the field twice.
-func lookup(values map[string]any, name string) (any, bool, error) {
+func lookup(values map[string]any, name string) (any, bool) {
 	keys := matching(values, name)
-	switch len(keys) {
-	case 0:
-		return nil, false, nil
-	case 1:
-		return values[keys[0]], true, nil
+	if len(keys) == 0 {
+		return nil, false
 	}
-	return nil, false, fmt.Errorf("config.toml sets %s more than once, as %s; keep one", name, strings.Join(keys, " and "))
+	return values[keys[0]], true
 }
 
 func matching(values map[string]any, name string) []string {
@@ -87,21 +83,18 @@ func SetRotation(values map[string]any, head string, fallbacks []string) {
 }
 
 // ReadRotation reads the rotation from the keys of a config.toml. It matches a
-// key without regard to case, as Load does.
+// key without regard to case, as Load does. UpdateKeys refuses a file that sets
+// a key twice in different case, so each key matches once.
 func ReadRotation(values map[string]any) (FileRotation, error) {
 	var rot FileRotation
-	head, ok, err := lookup(values, KeyClaudeConfigDir)
-	if err != nil {
-		return rot, err
-	}
-	if ok {
+	if head, ok := lookup(values, KeyClaudeConfigDir); ok {
 		if rot.Head, ok = head.(string); !ok {
 			return rot, fmt.Errorf("%s is %v, want a string", KeyClaudeConfigDir, head)
 		}
 	}
-	fallbacks, ok, err := lookup(values, KeyClaudeFallbackConfigDirs)
-	if err != nil || !ok {
-		return rot, err
+	fallbacks, ok := lookup(values, KeyClaudeFallbackConfigDirs)
+	if !ok {
+		return rot, nil
 	}
 	if dirs, ok := fallbacks.([]string); ok {
 		rot.Fallbacks = slices.Clone(dirs)

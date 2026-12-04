@@ -833,12 +833,6 @@ func TestReadRotationMatchesAKeyInAnyCase(t *testing.T) {
 	}
 }
 
-func TestReadRotationRefusesAKeySetTwiceInDifferentCase(t *testing.T) {
-	if _, err := ReadRotation(map[string]any{"claude_config_dir": "/a", "CLAUDE_CONFIG_DIR": "/b"}); err == nil {
-		t.Error("ReadRotation picked one of two spellings of claude_config_dir")
-	}
-}
-
 func TestSetRotationReplacesTheKeysInWhateverCaseTheFileHad(t *testing.T) {
 	values := map[string]any{"CLAUDE_CONFIG_DIR": "/a", "Claude_Fallback_Config_Dirs": []any{"/b"}, "teams": []any{"x"}}
 

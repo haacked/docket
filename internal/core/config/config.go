@@ -204,6 +204,13 @@ func Load(path string) (Config, error) {
 // errors. Empty data reads as a file that sets no key.
 func Parse(path string, data []byte) (Config, error) {
 	cfg := defaults()
+	var values map[string]any
+	if err := toml.Unmarshal(data, &values); err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := checkKeyCase(path, values); err != nil {
+		return cfg, err
+	}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -215,6 +222,29 @@ func Parse(path string, data []byte) (Config, error) {
 		return cfg, fmt.Errorf("%s: default_run is %q, want %q or %q", path, cfg.DefaultRun, RunBackground, RunTerminal)
 	}
 	return checkDirs(path, expand(cfg))
+}
+
+// checkKeyCase refuses a key that values sets more than once in different
+// case. toml fills a field from a key in any case, in the order Go iterates the
+// map, so such a file would set the field to either value.
+func checkKeyCase(path string, values map[string]any) error {
+	spellings := map[string][]string{}
+	for key := range values {
+		lower := strings.ToLower(key)
+		spellings[lower] = append(spellings[lower], key)
+	}
+	var twice []string
+	for _, keys := range spellings {
+		if len(keys) > 1 {
+			slices.Sort(keys)
+			twice = append(twice, strings.Join(keys, " and "))
+		}
+	}
+	if len(twice) == 0 {
+		return nil
+	}
+	slices.Sort(twice)
+	return fmt.Errorf("%s sets a key more than once in different case (%s); keep one spelling", path, strings.Join(twice, "; "))
 }
 
 func defaults() Config {
@@ -372,6 +402,9 @@ func readValues(path string) (map[string]any, error) {
 	case err == nil:
 		if err := toml.Unmarshal(data, &values); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if err := checkKeyCase(path, values); err != nil {
+			return nil, err
 		}
 	case !os.IsNotExist(err):
 		return nil, fmt.Errorf("read %s: %w", path, err)
