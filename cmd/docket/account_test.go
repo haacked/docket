@@ -348,4 +348,9 @@ func TestFormatUseInADryRunSaysWhatWouldChange(t *testing.T) {
 			t.Errorf("dry run says %q, as if it wrote config.toml\n%s", done, out)
 		}
 	}
+	for _, would := range []string{"would join it at the front", "CLAUDE_CONFIG_DIR would no longer pick it"} {
+		if !strings.Contains(out, would) {
+			t.Errorf("dry run does not say %q\n%s", would, out)
+		}
+	}
 }

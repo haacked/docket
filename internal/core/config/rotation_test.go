@@ -859,3 +859,24 @@ func TestResolveAccountQuotesADirWithASpaceInItsSignInHint(t *testing.T) {
 		t.Errorf("error = %v, want a hint the shell can run", err)
 	}
 }
+
+func TestReadRotationReadsWhatSetRotationWrote(t *testing.T) {
+	values := map[string]any{}
+	SetRotation(values, "/b", []string{"/a"})
+
+	rot, err := ReadRotation(values)
+
+	if err != nil || rot.Head != "/b" || !slices.Equal(rot.Fallbacks, []string{"/a"}) {
+		t.Errorf("ReadRotation = %+v, %v, want /b then /a", rot, err)
+	}
+}
+
+func TestResolveAccountRefusesATildePathItDoesNotExpand(t *testing.T) {
+	home, accounts := resolveFixture(t)
+
+	_, _, err := ResolveAccount("~person/claude", accounts, filepath.Join(home, ".claude"), nil, signedInAll)
+
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Errorf("error = %v, want a refusal of a path that is not absolute", err)
+	}
+}

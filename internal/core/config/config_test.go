@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -832,6 +833,16 @@ func TestUpdateKeysHoldsOffASecondUpdateUntilTheFirstWrites(t *testing.T) {
 	second := make(chan error, 1)
 	ran := make(chan struct{})
 	err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		// flock conflicts between two open descriptions of the directory, as it
+		// does between two processes. A lock local to this process would not.
+		dir, err := os.Open(filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Errorf("flock on the config directory = %v, want it held by UpdateKeys", err)
+		}
 		go func() {
 			second <- UpdateKeys(path, func(values map[string]any) (bool, error) {
 				close(ran)
@@ -887,5 +898,45 @@ func TestUpdateKeysWritesThroughASymlinkedConfig(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(target); !strings.Contains(string(data), "PostHog/posthog") {
 		t.Errorf("target = %q, want the update", data)
+	}
+}
+
+func TestUpdateKeysRefusesADanglingSymlink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.toml"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	err := UpdateKeys(link, func(values map[string]any) (bool, error) {
+		values["default_repo"] = "PostHog/posthog"
+		return true, nil
+	})
+
+	if err == nil {
+		t.Error("UpdateKeys wrote through a symlink whose target is missing")
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("config.toml is no longer a symlink: %v, %v", info, err)
+	}
+}
+
+func TestUpdateKeysKeepsTheFilesMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("github_user = \"haacked\"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UpdateKeys(path, func(values map[string]any) (bool, error) {
+		values["default_repo"] = "PostHog/posthog"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, %v, want 0640", info.Mode().Perm(), err)
 	}
 }

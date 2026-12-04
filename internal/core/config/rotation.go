@@ -103,6 +103,10 @@ func ReadRotation(values map[string]any) (FileRotation, error) {
 	if err != nil || !ok {
 		return rot, err
 	}
+	if dirs, ok := fallbacks.([]string); ok {
+		rot.Fallbacks = slices.Clone(dirs)
+		return rot, nil
+	}
 	list, ok := fallbacks.([]any)
 	if !ok {
 		return rot, fmt.Errorf("%s is %v, want a list of strings", KeyClaudeFallbackConfigDirs, fallbacks)
@@ -186,6 +190,9 @@ func ResolveAccount(name string, accounts []Spelled, defaultDir string, emails m
 		want = Spelled{Raw: name, Dir: accountDir(name, defaultDir)}
 	default:
 		return byEmail(name, accounts, emails)
+	}
+	if want.Dir != "" && !filepath.IsAbs(want.Dir) {
+		return Spelled{}, false, fmt.Errorf("%s is not an absolute path; docket expands only ~ and ~/ to your home directory", name)
 	}
 	if i := slices.IndexFunc(accounts, func(a Spelled) bool { return a.Dir == want.Dir }); i >= 0 {
 		return accounts[i], false, nil

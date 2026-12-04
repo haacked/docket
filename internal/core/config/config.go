@@ -340,7 +340,11 @@ func SaveKey(path, key string, value any) error {
 // the read to the rename, so two docket processes that update keys at once do
 // not drop each other's change.
 func UpdateKeys(path string, change func(values map[string]any) (bool, error)) error {
-	if target, err := filepath.EvalSymlinks(path); err == nil {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("%s is a symlink docket cannot follow: %w", path, err)
+		}
 		path = target
 	}
 	unlock, err := lockConfig(path)
@@ -401,6 +405,13 @@ func write(path string, v map[string]any) error {
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close temp config: %w", err)
+	}
+	// CreateTemp makes the file 0600. A config.toml shared with other users
+	// keeps the mode it had.
+	if info, err := os.Stat(path); err == nil {
+		if err := os.Chmod(tmp, info.Mode().Perm()); err != nil {
+			return fmt.Errorf("chmod temp config: %w", err)
+		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
