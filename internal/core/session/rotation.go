@@ -40,11 +40,11 @@ func (s *Service) Rotation(ctx context.Context) (Rotation, error) {
 		return Rotation{}, err
 	}
 	cfg := s.Config()
-	dirs := cfg.ClaudeAccounts()
-	next, resets := s.rotate(ctx, dirs, limits)
+	accounts := cfg.ClaudeAccounts()
+	next, resets := s.rotate(ctx, accounts, limits)
 	names := s.AccountNames()
 	rot := Rotation{Source: cfg.ClaudeHeadSource, Next: next}
-	for _, dir := range dirs {
+	for _, dir := range accounts {
 		rot.Accounts = append(rot.Accounts, AccountStatus{Dir: dir, Label: names[dir], Until: resets[dir]})
 	}
 	return rot, nil

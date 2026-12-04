@@ -191,6 +191,9 @@ func TestUseAccountWritesTheSpellingsTheFileHad(t *testing.T) {
 	if use.Head != head || !slices.Equal(use.Fallbacks, fallbacks) {
 		t.Errorf("reported keys = %q, %q, want the ones written: %q, %q", use.Head, use.Fallbacks, head, fallbacks)
 	}
+	if use.Pinned {
+		t.Errorf("use = %+v, want it not pinned when config.toml already names the head", use)
+	}
 }
 
 func TestUseAccountKeepsTheOtherKeys(t *testing.T) {
@@ -323,6 +326,24 @@ func TestUseAccountPinsAHeadTheFileDidNotName(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	if got, want := loadedAccounts(t, svc.Paths.Config), []string{inherited, b}; !slices.Equal(got, want) {
 		t.Errorf("under another CLAUDE_CONFIG_DIR, config.toml names %q, want %q", got, want)
+	}
+}
+
+// With neither the file nor CLAUDE_CONFIG_DIR naming a head, claude's default
+// account is the head, and use of it still writes ~/.claude to pin it.
+func TestUseAccountPinsClaudesDefaultWhenNothingNamesAHead(t *testing.T) {
+	home := accountHome(t, "")
+	b := t.TempDir()
+	svc := accountService(t, home, rotationTOML("", b))
+	signIn(t, svc, "", teamSeat, "me@work.example", "claude_team")
+
+	use := useAccount(t, svc, "default")
+
+	if !use.Pinned || use.Unchanged {
+		t.Errorf("use = %+v, want it pinned and written", use)
+	}
+	if head, _ := keysIn(t, svc.Paths.Config); head != config.DefaultClaudeConfigDir {
+		t.Errorf("claude_config_dir = %q, want %q", head, config.DefaultClaudeConfigDir)
 	}
 }
 

@@ -132,7 +132,9 @@ func RotationKeys(accounts []Spelled) (head string, fallbacks []string) {
 // a path that starts with / or ~, or the email an account in accounts is
 // signed in as. emails maps each account's Dir to that email. A path or
 // account.DefaultName that names no account in accounts resolves only when
-// signedIn reports that claude has a login there. added is then true.
+// signedIn reports that claude has a login there. added is then true. Such a
+// path must already be clean, and it must not be the dir whose .claude.json is
+// the default account's login file.
 func ResolveAccount(name string, accounts []Spelled, defaultDir string, emails map[string]string, signedIn func(dir string) bool) (target Spelled, added bool, err error) {
 	var want Spelled
 	switch {
@@ -153,8 +155,23 @@ func ResolveAccount(name string, accounts []Spelled, defaultDir string, emails m
 			return Spelled{}, false, fmt.Errorf("%s is not spelled the way the rotation spells %s; claude reads the two as different logins, so give %s", name, a.Raw, a.Raw)
 		}
 	}
+	// signedIn reads the dir's login file through filepath.Join, which cleans
+	// the path. It would therefore report the login of /x for /x/. claude keys
+	// its credentials on the exact string and finds none under /x/.
+	if want.Dir != "" && filepath.Clean(want.Dir) != want.Dir {
+		return Spelled{}, false, fmt.Errorf("%s is not a clean path; claude reads %s and %s as different logins, so give %s", name, want.Dir, filepath.Clean(want.Dir), filepath.Clean(want.Dir))
+	}
+	// The default account keeps its login beside its dir, as defaultDir.json.
+	// A dir whose own login file is that one has no login of its own.
+	if want.Dir != "" && defaultDir != "" && filepath.Join(want.Dir, ".claude.json") == defaultDir+".json" {
+		return Spelled{}, false, fmt.Errorf("%s holds the login file of claude's default account, not a login of its own; give %s for that account", name, account.DefaultName)
+	}
 	if !signedIn(want.Dir) {
-		return Spelled{}, false, fmt.Errorf("%s is not in the rotation and claude has no login there; sign it in with CLAUDE_CONFIG_DIR=%s claude and /login first, or name one of %s", name, displayDir(want), listAccounts(accounts, emails))
+		how := "CLAUDE_CONFIG_DIR=" + displayDir(want) + " claude"
+		if want.Dir == "" {
+			how = "claude with CLAUDE_CONFIG_DIR unset"
+		}
+		return Spelled{}, false, fmt.Errorf("%s is not in the rotation and claude has no login there; sign it in with %s and /login first, or name one of %s", name, how, listAccounts(accounts, emails))
 	}
 	return want, true, nil
 }

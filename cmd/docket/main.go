@@ -205,7 +205,7 @@ func parseAccount(opts flags, rest []string) (flags, error) {
 		return opts, nil
 	case rest[0] != "use":
 		return opts, fmt.Errorf("unknown account command %q; want docket account or docket account use <account>", rest[0])
-	case len(rest) != 2:
+	case len(rest) != 2 || rest[1] == "":
 		return opts, errors.New("account use takes one account: default, a config dir, or an email")
 	}
 	opts.accountUse = rest[1]

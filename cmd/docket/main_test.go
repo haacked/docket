@@ -56,6 +56,7 @@ func TestParseFlags(t *testing.T) {
 			want: flags{dryRun: true, account: true, accountUse: "/opt/claude-max"},
 		},
 		{name: "account use with no account", args: []string{"account", "use"}, fails: true},
+		{name: "account use with an empty account", args: []string{"account", "use", ""}, fails: true},
 		{name: "account use with two accounts", args: []string{"account", "use", "a", "b"}, fails: true},
 		{name: "account with an unknown verb", args: []string{"account", "foo"}, fails: true},
 		{name: "account with a pull request", args: []string{"account", "o/r#2"}, fails: true},
