@@ -253,9 +253,10 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 		return requests.Fetched{}, err
 	}
 	f := requests.Fetched{Login: me, Mine: mine}
-	check := caughtUpCheck{s: s, me: me, skip: refsOf(mine)}
+	teams := s.Config().Teams
+	check := caughtUpCheck{s: s, me: me, teams: teams, skip: refsOf(mine)}
 	starters := map[pr.Ref]string{}
-	for _, slug := range s.Config().Teams {
+	for _, slug := range teams {
 		team := requests.Team{Slug: slug}
 		prs, err := s.GH.ReviewRequests(ctx, "team-review-requested:"+slug+" -author:"+me)
 		if err != nil {
@@ -299,8 +300,9 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 // the timeline only when the head moved. It reuses the reviews and the head the
 // caught-up check already read. The first failed read ends the checks, because
 // the likely cause is a rate limit. The candidates found before it
-// stay, and a pull request it did not finish never shows, because its row
-// would claim that the head moved.
+// stay. A pull request it did not finish does not show, because its row would
+// claim that the head moved, unless the caught-up check left it out as unasked
+// (uncounted).
 func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, f requests.Fetched) *requests.Rereview {
 	out := &requests.Rereview{}
 	reviewed, err := check.search(ctx)
@@ -319,6 +321,7 @@ func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, 
 		c, ok, err := check.candidate(ctx, p)
 		if err != nil {
 			out.Errs = []error{fmt.Errorf("could not check %d of the pull requests you reviewed: %w", len(seeds)-i, err)}
+			out.Candidates = append(out.Candidates, check.uncounted(seeds[i:])...)
 			break
 		}
 		if ok {
@@ -352,6 +355,22 @@ func (c *caughtUpCheck) candidate(ctx context.Context, p requests.PR) (requests.
 		return requests.Candidate{}, false, err
 	}
 	return requests.Candidate{PR: p, Changes: requests.CountChanges(timeline, latest)}, true, nil
+}
+
+// uncounted lists the seeds the team check left out as unasked as candidates
+// with no count of what landed. No team lists them, so they would otherwise
+// show nowhere. The team check read their reviews and found that their head
+// moved, so it reads nothing.
+func (c *caughtUpCheck) uncounted(seeds []requests.PR) []requests.Candidate {
+	var out []requests.Candidate
+	for _, p := range seeds {
+		if !slices.ContainsFunc(c.unasked, p.Ref.Equal) || c.readHeads[p.Ref].State.Closed() {
+			continue
+		}
+		latest, _ := review.LatestReview(c.readReviews[p.Ref], c.me)
+		out = append(out, requests.Candidate{PR: p, Changes: requests.CountChanges(requests.Timeline{}, latest)})
+	}
+	return out
 }
 
 // fillStarters sets StartedBy on each bot's pull request that a person started,
@@ -410,8 +429,11 @@ func (s *Service) Assign(ctx context.Context, ref pr.Ref) error {
 // when Requests looks for candidates, and a failure of it stands for every later
 // use without searching again.
 type caughtUpCheck struct {
-	s         *Service
-	me        string
+	s  *Service
+	me string
+	// teams holds the teams the refresh searched for. The config watcher can
+	// replace the service's teams while the checks run.
+	teams     []string
 	searched  bool
 	reviewed  []requests.PR
 	searchErr error
@@ -546,7 +568,7 @@ func (c *caughtUpCheck) standing(ctx context.Context, ref pr.Ref) (standing, err
 	if err != nil {
 		return owed, err
 	}
-	if requests.AskedSince(events, c.me, c.s.Config().Teams, *latest.SubmittedAt) {
+	if requests.AskedSince(events, c.me, c.teams, *latest.SubmittedAt) {
 		return owed, nil
 	}
 	return unasked, nil

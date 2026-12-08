@@ -530,6 +530,7 @@ func TestRequestEventsListsEveryReviewRequest(t *testing.T) {
 
 	want := []requests.RequestEvent{
 		{Requester: "gustavohstrassburger", Team: "haacked/team-feature-flags", At: time.Date(2026, 11, 30, 13, 28, 54, 0, time.UTC)},
+		{Requester: "haacked", Team: "haacked/team-feature-flags", At: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC), Removed: true},
 		{Requester: "gustavohstrassburger", Reviewer: "haacked", At: time.Date(2026, 12, 7, 14, 29, 29, 0, time.UTC)},
 		{Requester: "haacked", Team: "haacked/team-feature-flags", At: time.Date(2026, 12, 7, 23, 23, 20, 0, time.UTC)},
 	}

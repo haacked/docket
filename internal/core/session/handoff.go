@@ -149,6 +149,6 @@ func (s *Service) requestedTeamsOfMine(ctx context.Context, ref pr.Ref) ([]strin
 		return nil, err
 	}
 	return slices.DeleteFunc(candidates, func(team string) bool {
-		return !slices.ContainsFunc(events, func(e requests.RequestEvent) bool { return strings.EqualFold(e.Team, team) })
+		return !slices.ContainsFunc(events, func(e requests.RequestEvent) bool { return !e.Removed && strings.EqualFold(e.Team, team) })
 	}), nil
 }

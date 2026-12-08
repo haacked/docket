@@ -621,6 +621,11 @@ func TestATeamRowWhoseHeadMovedShowsOnlyWhenSomeoneAskedAgain(t *testing.T) {
 		{name: "the author asked the team again", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt.Add(time.Hour)}}, shows: true},
 		{name: "the author asked the team in other letters", events: []requests.RequestEvent{{Requester: "alice", Team: "posthog/Team-A", At: reviewedAt.Add(time.Hour)}}, shows: true},
 		{name: "the author asked the user by name", events: []requests.RequestEvent{{Requester: "alice", Reviewer: "Haacked", At: reviewedAt.Add(time.Hour)}}, shows: true},
+		{name: "the author asked the user by name and took it back", events: []requests.RequestEvent{
+			{Requester: "haacked", Team: "PostHog/team-a", At: reviewedAt.Add(time.Second)},
+			{Requester: "alice", Reviewer: "haacked", At: reviewedAt.Add(time.Hour)},
+			{Requester: "alice", Reviewer: "haacked", At: reviewedAt.Add(2 * time.Hour), Removed: true},
+		}},
 		{name: "a request after the handoff", events: []requests.RequestEvent{
 			{Requester: "haacked", Team: "PostHog/team-a", At: reviewedAt.Add(time.Second)},
 			{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt.Add(time.Hour)},
@@ -813,5 +818,74 @@ func TestATeamRowWhoseReviewRequestsCannotBeReadStays(t *testing.T) {
 	}
 	if !errors.Is(errors.Join(f.Teams[0].Errs...), failure) {
 		t.Errorf("err = %v, want the read's failure", errors.Join(f.Teams[0].Errs...))
+	}
+}
+
+// The team check already took an unasked row out of its team's list, so a
+// candidate check that fails must not leave the row out of both. The check
+// found that its head moved. Only the count of what landed is missing.
+func TestAFailedCandidateReadKeepsTheUnaskedTeamRows(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	failing, later, closed := seedPR(teamRef(1), true), seedPR(teamRef(2), true), seedPR(teamRef(3), true)
+	other := seedPR(candRef(4), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{failing, later, closed}
+	fake.requested[reviewedQuery] = []requests.PR{failing, later, closed, other}
+	for _, p := range []requests.PR{failing, later, closed, other} {
+		changedSince(fake, p.Ref)
+	}
+	fake.infoFor[closed.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: review.PRClosed}
+	failure := errors.New("HTTP 403: secondary rate limit")
+	fake.timelineErrs[failing.Ref] = failure
+
+	f, err := svc.Requests(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(f.Teams[0].PRs) != 0 {
+		t.Errorf("team rows = %+v, want none", f.Teams[0].PRs)
+	}
+	if got, want := candidateRefs(f), []string{failing.Ref.String(), later.Ref.String()}; !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v: the unasked rows stay, and the closed one and the one no team listed do not", got, want)
+	}
+	reviewedAt := start.Add(-24 * time.Hour)
+	for _, c := range f.Rereview.Candidates {
+		if want := (requests.Changes{ReviewedAt: reviewedAt}); c.Changes != want {
+			t.Errorf("%s changes = %+v, want %+v, with no count", c.Ref, c.Changes, want)
+		}
+	}
+	if errs := f.Rereview.Errs; len(errs) != 1 || !errors.Is(errs[0], failure) {
+		t.Errorf("errs = %v, want one that wraps %v", errs, failure)
+	}
+	if fake.timelineReads != 1 {
+		t.Errorf("read the timeline %d times, want once: the check stops at the failure", fake.timelineReads)
+	}
+}
+
+// One refresh judges every row against the teams it searched for. The config
+// watcher can replace the teams while the checks run.
+func TestAConfigReloadDuringTheChecksJudgesEveryRowByTheSameTeams(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a", "PostHog/team-b"}
+	first, second := seedPR(teamRef(1), true), seedPR(teamRef(2), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{first, second}
+	fake.requested[reviewedQuery] = []requests.PR{first, second}
+	changedSince(fake, first.Ref)
+	changedSince(fake, second.Ref)
+	fake.requestEvents = []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-b", At: start.Add(-time.Hour)}}
+	fake.onRequestEvents = func() {
+		if fake.eventReads == 2 {
+			svc.Cfg.Teams = []string{"PostHog/team-a"}
+		}
+	}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got := len(f.Teams[0].PRs); got != 2 {
+		t.Errorf("team-a rows = %d, want both, because the author asked team-b after each review", got)
 	}
 }

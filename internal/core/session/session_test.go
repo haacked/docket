@@ -79,6 +79,8 @@ type fakeGH struct {
 	// counts its calls too.
 	requestEvents    []requests.RequestEvent
 	requestEventsErr error
+	// onRequestEvents runs at the start of each RequestEvents call.
+	onRequestEvents func()
 	// teamRequests records each RequestTeamReview call as "ref team,team".
 	teamRequests   []string
 	teamRequestErr error
@@ -179,6 +181,9 @@ func (f *fakeGH) ReviewComments(_ context.Context, _ pr.Ref, id int64) ([]string
 
 func (f *fakeGH) RequestEvents(context.Context, pr.Ref) ([]requests.RequestEvent, error) {
 	f.eventReads++
+	if f.onRequestEvents != nil {
+		f.onRequestEvents()
+	}
 	return f.requestEvents, f.requestEventsErr
 }
 

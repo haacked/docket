@@ -446,9 +446,10 @@ func (c *CLI) ReviewComments(ctx context.Context, ref pr.Ref, reviewID int64) ([
 }
 
 // RequestEvents lists every review request made on the pull request, including
-// one that a review has since fulfilled or that someone removed. The events API
-// names a team by its slug alone, because a request can only name a team of the
-// repository's own organization. RequestEvents names each team as org/team.
+// one that a review has since fulfilled, and every removal of one, in the order
+// they happened. The events API names a team by its slug alone, because a
+// request can only name a team of the repository's own organization.
+// RequestEvents names each team as org/team.
 func (c *CLI) RequestEvents(ctx context.Context, ref pr.Ref) ([]requests.RequestEvent, error) {
 	events, err := c.issueEvents(ctx, ref)
 	if err != nil {
@@ -456,10 +457,10 @@ func (c *CLI) RequestEvents(ctx context.Context, ref pr.Ref) ([]requests.Request
 	}
 	var out []requests.RequestEvent
 	for _, e := range events {
-		if e.Event != "review_requested" {
+		if e.Event != "review_requested" && e.Event != "review_request_removed" {
 			continue
 		}
-		r := requests.RequestEvent{Requester: e.ReviewRequester.Login, Reviewer: e.RequestedReviewer.Login, At: e.CreatedAt}
+		r := requests.RequestEvent{Requester: e.ReviewRequester.Login, Reviewer: e.RequestedReviewer.Login, At: e.CreatedAt, Removed: e.Event == "review_request_removed"}
 		if e.RequestedTeam != nil {
 			r.Team = ref.Org + "/" + e.RequestedTeam.Slug
 		}
