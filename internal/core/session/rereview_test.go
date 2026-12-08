@@ -654,6 +654,88 @@ func TestATeamRowWhoseHeadMovedShowsOnlyWhenSomeoneAskedAgain(t *testing.T) {
 	}
 }
 
+// A request counts only after the user's latest review. On
+// PostHog/posthog#144548 the author asked after the first review. That request
+// must not bring the row back after the reviews that followed it.
+func TestATeamRowAskedOnlyBeforeTheLatestReviewStaysHidden(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	row := seedPR(teamRef(1), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+	changedSince(fake, row.Ref)
+	fake.reviewsFor[row.Ref] = []review.GHReview{
+		reviewOf(review.StateCommented, "first", 48),
+		reviewOf(review.StateCommented, "old", 24),
+	}
+	fake.requestEvents = []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: start.Add(-36 * time.Hour)}}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(f.Teams[0].PRs) != 0 {
+		t.Errorf("team rows = %+v, want none, because nobody asked after the latest review", f.Teams[0].PRs)
+	}
+}
+
+// requests.Group counts a pull request only under the first team that has it,
+// and the check runs once for it. A later team must still leave out a row the
+// first team's check found unasked.
+func TestAnUnaskedRowStaysOutOfEveryTeam(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a", "PostHog/team-b"}
+	row := seedPR(teamRef(1), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[teamQuery("PostHog/team-b")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+	changedSince(fake, row.Ref)
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(f.Teams) != 2 {
+		t.Fatalf("teams = %+v, want two", f.Teams)
+	}
+	for _, team := range f.Teams {
+		if len(team.PRs) != 0 {
+			t.Errorf("%s rows = %+v, want none", team.Slug, team.PRs)
+		}
+	}
+	if fake.eventReads != 1 {
+		t.Errorf("read the review requests %d times, want once", fake.eventReads)
+	}
+}
+
+// A check that fails keeps the rows docket could not check. A row an earlier
+// check found unasked stays out, because docket did tell.
+func TestAFailedCheckStillLeavesOutTheRowsFoundUnasked(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	unasked := seedPR(teamRef(1), true)
+	failing := seedPR(teamRef(2), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{unasked, failing}
+	fake.requested[reviewedQuery] = []requests.PR{unasked, failing}
+	changedSince(fake, unasked.Ref)
+	failure := errors.New("rate limited")
+	fake.reviewErrs[failing.Ref] = failure
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if !errors.Is(errors.Join(f.Teams[0].Errs...), failure) {
+		t.Fatalf("team errs = %v, want the check's failure", f.Teams[0].Errs)
+	}
+	if rows := f.Teams[0].PRs; len(rows) != 1 || !rows[0].Ref.Equal(failing.Ref) {
+		t.Errorf("rows = %+v, want only #2, which docket could not check", rows)
+	}
+}
+
 // A team's row that nobody asked the user to review again still changed since
 // the user's review, so it shows as a re-review candidate instead.
 func TestAnUnaskedTeamRowShowsAsACandidate(t *testing.T) {

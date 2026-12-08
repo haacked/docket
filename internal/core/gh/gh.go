@@ -304,13 +304,13 @@ func (c *CLI) TeamMembers(ctx context.Context, team string) ([]string, error) {
 // who made the assignment. A review_requested event names who asked in
 // "review_requester" and a team by slug alone.
 type issueEvent struct {
-	Event             string         `json:"event"`
-	CreatedAt         time.Time      `json:"created_at"`
-	Assigner          review.GHUser  `json:"assigner"`
-	Assignee          review.GHUser  `json:"assignee"`
-	ReviewRequester   review.GHUser  `json:"review_requester"`
-	RequestedReviewer *review.GHUser `json:"requested_reviewer"`
-	RequestedTeam     *teamSlug      `json:"requested_team"`
+	Event             string        `json:"event"`
+	CreatedAt         time.Time     `json:"created_at"`
+	Assigner          review.GHUser `json:"assigner"`
+	Assignee          review.GHUser `json:"assignee"`
+	ReviewRequester   review.GHUser `json:"review_requester"`
+	RequestedReviewer review.GHUser `json:"requested_reviewer"`
+	RequestedTeam     *teamSlug     `json:"requested_team"`
 }
 
 type teamSlug struct {
@@ -459,10 +459,7 @@ func (c *CLI) RequestEvents(ctx context.Context, ref pr.Ref) ([]requests.Request
 		if e.Event != "review_requested" {
 			continue
 		}
-		r := requests.RequestEvent{Requester: e.ReviewRequester.Login, At: e.CreatedAt}
-		if e.RequestedReviewer != nil {
-			r.Reviewer = e.RequestedReviewer.Login
-		}
+		r := requests.RequestEvent{Requester: e.ReviewRequester.Login, Reviewer: e.RequestedReviewer.Login, At: e.CreatedAt}
 		if e.RequestedTeam != nil {
 			r.Team = ref.Org + "/" + e.RequestedTeam.Slug
 		}
