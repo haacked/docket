@@ -17,7 +17,7 @@ const me = "haacked"
 // alice and bob are on the team. carol, dave, and erin are not.
 var members = []string{"alice", "bob"}
 
-var kindNames = map[Kind]string{Yours: "Yours", NeedsReviewer: "NeedsReviewer", Covered: "Covered"}
+var kindNames = map[Kind]string{Yours: "Yours", NeedsReviewer: "NeedsReviewer", Covered: "Covered", NotRequested: "NotRequested"}
 
 func request(org, repo string, number int, hoursAgo int) PR {
 	ref := pr.Ref{Org: org, Repo: repo, Number: number}
@@ -112,7 +112,7 @@ func TestGroupAlwaysReturnsOneSectionOfEachKindInKindOrder(t *testing.T) {
 			for _, s := range list.Sections {
 				kinds = append(kinds, s.Kind)
 			}
-			if want := []Kind{Yours, NeedsReviewer, Covered, RereviewExternal, RereviewMember}; !slices.Equal(kinds, want) {
+			if want := []Kind{Yours, NeedsReviewer, Covered, NotRequested, RereviewExternal, RereviewMember}; !slices.Equal(kinds, want) {
 				t.Errorf("section kinds = %v, want %v", kinds, want)
 			}
 		})
