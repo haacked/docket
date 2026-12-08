@@ -135,15 +135,31 @@ func TestGroupListsAnUnaskedPullRequestAnEarlierSearchListedOnlyUnderThatSearch(
 }
 
 // enter on a row with an open record resumes it, so the row carries the record
-// like every other row.
+// like every other row. The row stays in its section after the user starts a
+// review from it.
 func TestGroupAttachesTheOpenRecordToAnUnaskedRow(t *testing.T) {
 	p := request("o", "r", 1, 0)
 	records := []review.Record{record("rec-1", p.Ref, review.StateReviewing)}
 
-	_, row := place(t, Group(withUnasked(teamAsked(), unaskedPR(p)), records), 1)
+	kind, row := place(t, Group(withUnasked(teamAsked(), unaskedPR(p)), records), 1)
 
+	if kind != NotRequested {
+		t.Errorf("section = %s, want NotRequested", kindNames[kind])
+	}
 	if row.State != review.StateReviewing || row.RecordID != "rec-1" {
 		t.Errorf("row = state %q, record %q, want reviewing and rec-1", row.State, row.RecordID)
+	}
+}
+
+// A team request the user is assigned to goes to Yours, but an unasked one stays
+// in its own section, because nobody asked the user to review it again.
+func TestGroupKeepsAnUnaskedRowTheUserIsAssignedToInItsSection(t *testing.T) {
+	p := assigned(request("o", "r", 1, 0), me)
+
+	kind, _ := place(t, Group(withUnasked(teamAsked(), unaskedPR(p)), nil), 1)
+
+	if kind != NotRequested {
+		t.Errorf("section = %s, want NotRequested", kindNames[kind])
 	}
 }
 

@@ -272,6 +272,10 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 			errs = append(errs, err)
 		}
 		prs = slices.DeleteFunc(prs, func(p requests.PR) bool { return ownPR(p.Owner(), me) })
+		if team.Unasked, err = s.fillCandidateStarters(ctx, team.Unasked, mine, starters); err != nil {
+			errs = append(errs, err)
+		}
+		team.Unasked = slices.DeleteFunc(team.Unasked, func(c requests.Candidate) bool { return ownPR(c.Owner(), me) })
 		if len(prs) > 0 {
 			if team.Members, err = s.GH.TeamMembers(ctx, slug); err != nil {
 				team.MembersUnknown = true
@@ -378,6 +382,20 @@ func (s *Service) fillStarters(ctx context.Context, prs, mine []requests.PR, kno
 	return prs, nil
 }
 
+// fillCandidateStarters runs fillStarters over the pull requests of cs.
+func (s *Service) fillCandidateStarters(ctx context.Context, cs []requests.Candidate, mine []requests.PR, known map[pr.Ref]string) ([]requests.Candidate, error) {
+	prs := make([]requests.PR, len(cs))
+	for i, c := range cs {
+		prs[i] = c.PR
+	}
+	prs, err := s.fillStarters(ctx, prs, mine, known)
+	cs = slices.Clone(cs)
+	for i := range cs {
+		cs[i].PR = prs[i]
+	}
+	return cs, err
+}
+
 // Assign adds the user to the pull request's assignees, which tells the user's
 // teammates that the user took its review.
 func (s *Service) Assign(ctx context.Context, ref pr.Ref) error {
@@ -427,9 +445,9 @@ type caughtUpCheck struct {
 	// review and that nobody asked the user to review again.
 	unasked []pr.Ref
 	// readReviews and readHeads hold what the check read for each pull request,
-	// so no pull request is read twice in one refresh. Both
-	// are keyed by cacheKey, because two searches can spell one repository in
-	// different letter case.
+	// so no pull request is read twice in one refresh. Both are keyed by
+	// cacheKey, because two searches can spell one repository in different
+	// letter case.
 	readReviews map[pr.Ref][]review.GHReview
 	readHeads   map[pr.Ref]gh.PRInfo
 }

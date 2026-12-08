@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/haacked/docket/internal/core/gh"
+	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/requests"
 	"github.com/haacked/docket/internal/core/review"
 )
@@ -275,9 +276,9 @@ func TestAPullRequestAskedOfTheUserIsNotCarried(t *testing.T) {
 }
 
 // Looking for re-review candidates does not take a row out of the section.
-// requests.Group lists the pull request once, in the section.
+// The candidate check skips the row, because the section already lists it.
 func TestRequestsWithRereviewStillCarriesTheUnaskedTeamRow(t *testing.T) {
-	svc, _, row := unaskedTeamRow(t)
+	svc, fake, row := unaskedTeamRow(t)
 
 	f, err := svc.Requests(context.Background(), true)
 	if err != nil {
@@ -286,6 +287,36 @@ func TestRequestsWithRereviewStillCarriesTheUnaskedTeamRow(t *testing.T) {
 
 	if got, want := unaskedRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
 		t.Errorf("unasked = %v, want %v", got, want)
+	}
+	if got := candidateRefs(f); len(got) != 0 {
+		t.Errorf("candidates = %v, want none, because the row shows as unasked", got)
+	}
+	if fake.timelineReads != 0 {
+		t.Errorf("read timelines %d times, want none", fake.timelineReads)
+	}
+}
+
+// A team's requests leave out a bot's pull request that the user started, and
+// the unasked section does too. A bot's pull request someone else started keeps
+// its row and names its starter.
+func TestAnUnaskedBotPullRequestTheUserStartedIsNotCarried(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	mine, theirs := botPR(1, true), botPR(2, true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{mine, theirs}
+	fake.requested[reviewedQuery] = []requests.PR{mine, theirs}
+	fake.firstAssignees = map[pr.Ref]string{mine.Ref: "Haacked", theirs.Ref: "pauldambra"}
+	changedSince(fake, mine.Ref)
+	changedSince(fake, theirs.Ref)
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	got := allUnasked(f)
+	if len(got) != 1 || got[0].Ref != theirs.Ref || got[0].StartedBy != "pauldambra" {
+		t.Errorf("unasked = %+v, want only #2, started by pauldambra", got)
 	}
 }
 
