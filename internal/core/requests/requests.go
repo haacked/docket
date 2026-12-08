@@ -70,7 +70,13 @@ type Team struct {
 	// MembersUnknown is true when the read of Members failed.
 	MembersUnknown bool
 	PRs            []PR
-	Errs           []error
+	// Unasked holds the pull requests this team's search returned that the user
+	// reviewed with a comment or a request for changes, whose head moved since,
+	// and that nobody asked the user to review again. They are not in PRs.
+	// Changes carries only the time of the user's latest review, because a count
+	// would cost a timeline read for each row.
+	Unasked []Candidate
+	Errs    []error
 }
 
 // RequestEvent is one review request made on a pull request: who asked, the
@@ -186,6 +192,9 @@ const (
 	// Covered holds the team's pull requests that a member of the team other
 	// than the owner is assigned to.
 	Covered
+	// NotRequested holds the team's pull requests the user reviewed whose head
+	// moved since and that nobody asked the user to review again (Team.Unasked).
+	NotRequested
 	// RereviewExternal holds the re-review candidates whose author is outside
 	// the pull request's organization.
 	RereviewExternal
@@ -217,6 +226,7 @@ type Row struct {
 	// Teammate is then false and Reviewer may be a member of Team.
 	MembersUnknown bool
 	// Changes is what landed since the user's review on a re-review candidate.
+	// On a NotRequested row it holds only ReviewedAt.
 	Changes Changes
 }
 
@@ -247,8 +257,10 @@ type List struct {
 // that asks for both the user and a team counts as asked of the user. One that
 // asks for two teams counts under the first of them. Each section lists the
 // most recently updated pull request first. NeedsReviewer lists the teammates'
-// pull requests before the rest. A re-review candidate counts only when no
-// request listed it, and its author alone picks its section.
+// pull requests before the rest. Every team's Unasked rows go to NotRequested,
+// whatever their assignees or records. A re-review candidate counts only when
+// no request listed it and no team listed it as unasked, and its author alone
+// picks its section.
 //
 // The owner of a pull request is usually assigned to it, so only another
 // assignee counts as its reviewer. A reviewer from outside the team
@@ -286,16 +298,24 @@ func Group(f Fetched, records []review.Record) List {
 			list.Errs = append(list.Errs, fmt.Errorf("%s: %w", t.Slug, err))
 		}
 	}
+	candidate := func(c Candidate, kind Kind, team string) {
+		if row, ok := row(c.PR); ok {
+			row.Changes, row.Team = c.Changes, team
+			rows[kind] = append(rows[kind], row)
+		}
+	}
+	for _, t := range f.Teams {
+		for _, c := range t.Unasked {
+			candidate(c, NotRequested, t.Slug)
+		}
+	}
 	if f.Rereview != nil {
 		for _, c := range f.Rereview.Candidates {
-			if row, ok := row(c.PR); ok {
-				row.Changes = c.Changes
-				kind := RereviewExternal
-				if c.AuthorInOrg || c.Bot {
-					kind = RereviewMember
-				}
-				rows[kind] = append(rows[kind], row)
+			kind := RereviewExternal
+			if c.AuthorInOrg || c.Bot {
+				kind = RereviewMember
 			}
+			candidate(c, kind, "")
 		}
 		for _, err := range f.Rereview.Errs {
 			list.RereviewErrs = append(list.RereviewErrs, fmt.Errorf("re-review candidates: %w", err))

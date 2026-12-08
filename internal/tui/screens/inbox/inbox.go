@@ -361,9 +361,9 @@ func (m Model) View() string {
 		count, hidden := len(s.Rows), m.hiddenIn(i)
 		// Only a team's request can need a reviewer or be covered.
 		noTeam := (s.Kind == requests.NeedsReviewer || s.Kind == requests.Covered) && m.all.Teams == 0
-		emptyCovered := s.Kind == requests.Covered && count == 0 && hidden == 0
+		empty := (s.Kind == requests.Covered || s.Kind == requests.NotRequested) && count == 0 && hidden == 0
 		unsearched := s.Kind.Rereviews() && (!m.ShowRereview || !m.all.Rereview)
-		if noTeam || emptyCovered || unsearched {
+		if noTeam || empty || unsearched {
 			continue
 		}
 		lines = append(lines, m.heading(s, count, hidden))
@@ -414,6 +414,8 @@ func title(kind requests.Kind) string {
 		return "Yours"
 	case requests.NeedsReviewer:
 		return "Needs a reviewer"
+	case requests.NotRequested:
+		return "New commits, not re-requested"
 	case requests.RereviewExternal:
 		return "Changed since your review: outside contributors"
 	case requests.RereviewMember:
@@ -511,7 +513,7 @@ func (m Model) row(kind requests.Kind, row requests.Row, selected bool) string {
 		cursor = "> "
 		style = m.Styles.Selected
 	}
-	if row.IsDraft {
+	if row.IsDraft || kind == requests.NotRequested {
 		style = style.Faint(true)
 	}
 	mark := "[ ]"
@@ -528,9 +530,12 @@ func (m Model) row(kind requests.Kind, row requests.Row, selected bool) string {
 		author += " for " + row.StartedBy
 	}
 	meta := []string{author}
-	if kind.Rereviews() {
+	switch {
+	case kind.Rereviews():
 		meta = append(meta, changes(row.Changes), "reviewed "+m.age(row.Changes.ReviewedAt))
-	} else {
+	case kind == requests.NotRequested:
+		meta = append(meta, "reviewed "+m.age(row.Changes.ReviewedAt))
+	default:
 		meta = append(meta, m.age(row.UpdatedAt))
 	}
 	if row.IsDraft {

@@ -1,0 +1,333 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/haacked/docket/internal/core/gh"
+	"github.com/haacked/docket/internal/core/requests"
+	"github.com/haacked/docket/internal/core/review"
+)
+
+// allUnasked lists every team's unasked rows in team order.
+func allUnasked(f requests.Fetched) []requests.Candidate {
+	var out []requests.Candidate
+	for _, t := range f.Teams {
+		out = append(out, t.Unasked...)
+	}
+	return out
+}
+
+func unaskedRefs(f requests.Fetched) []string {
+	var refs []string
+	for _, c := range allUnasked(f) {
+		refs = append(refs, c.Ref.String())
+	}
+	return refs
+}
+
+// unaskedTeamRow sets up one row of PostHog/team-a that the user reviewed with
+// a comment, whose head moved since, and that nobody asked the user to review
+// again.
+func unaskedTeamRow(t *testing.T) (*Service, *fakeGH, requests.PR) {
+	t.Helper()
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	row := seedPR(teamRef(1), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+	changedSince(fake, row.Ref)
+	return svc, fake, row
+}
+
+// The section of team rows nobody re-requested shows by default, so the default
+// refresh carries them without looking for re-review candidates.
+func TestRequestsWithoutRereviewCarriesAnUnaskedTeamRow(t *testing.T) {
+	svc, _, row := unaskedTeamRow(t)
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := unaskedRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("unasked = %v, want %v", got, want)
+	}
+	if len(f.Teams[0].PRs) != 0 {
+		t.Errorf("team rows = %+v, want the unasked row kept out of the team's list", f.Teams[0].PRs)
+	}
+	if f.Rereview != nil {
+		t.Errorf("rereview = %+v, want nil", f.Rereview)
+	}
+}
+
+// The row keeps what the team's search returned, so the screen can draw it and
+// mark it like any other row.
+func TestAnUnaskedTeamRowKeepsWhatTheSearchReturned(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	row.Title, row.Author, row.Assignees = "Fix the flag cache", "alice", []string{"alice", "bob"}
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(allUnasked(f)) != 1 {
+		t.Fatalf("unasked = %+v, want one row", allUnasked(f))
+	}
+	got := allUnasked(f)[0].PR
+	if got.Title != row.Title || got.Author != row.Author || !slices.Equal(got.Assignees, row.Assignees) || !got.UpdatedAt.Equal(row.UpdatedAt) {
+		t.Errorf("unasked row = %+v, want %+v", got, row)
+	}
+}
+
+// The row's clock is the age of the user's latest real review, because GitHub
+// records no time for an ordinary push. A reply in a thread is not a real
+// review, and the section shows no count.
+func TestAnUnaskedTeamRowCarriesTheTimeOfTheLatestRealReviewAndNoCount(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	fake.reviewsFor[row.Ref] = []review.GHReview{
+		reviewOf(review.StateCommented, "first", 48),
+		reviewOf(review.StateChangesRequested, "old", 24),
+		replyOf("old", 6),
+	}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(allUnasked(f)) != 1 {
+		t.Fatalf("unasked = %+v, want one row", allUnasked(f))
+	}
+	if got, want := allUnasked(f)[0].Changes, (requests.Changes{ReviewedAt: start.Add(-24 * time.Hour)}); got != want {
+		t.Errorf("changes = %+v, want %+v", got, want)
+	}
+}
+
+// The section costs no read beyond what the team check already makes: one
+// search per query, and one read each of the reviews, the head, and the review
+// requests. Counting commits would need a timeline read per row.
+func TestAnUnaskedTeamRowCostsNoNewRead(t *testing.T) {
+	svc, fake, _ := unaskedTeamRow(t)
+
+	if _, err := svc.Requests(context.Background(), false); err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if want := []string{userQuery, teamQuery("PostHog/team-a"), reviewedQuery}; !slices.Equal(fake.searches, want) {
+		t.Errorf("searches = %v, want %v", fake.searches, want)
+	}
+	if fake.reads != 1 || fake.infoReads != 1 || fake.eventReads != 1 {
+		t.Errorf("read reviews %d, heads %d, and review requests %d times, want once each", fake.reads, fake.infoReads, fake.eventReads)
+	}
+	if fake.timelineReads != 0 {
+		t.Errorf("read timelines %d times, want none", fake.timelineReads)
+	}
+}
+
+// A team whose only rows nobody re-requested has no row that needs a reviewer,
+// so docket reads none of its members. The failing read would show as an error
+// on the team.
+func TestATeamWhoseOnlyRowsAreUnaskedReadsNoMembers(t *testing.T) {
+	svc, fake, _ := unaskedTeamRow(t)
+	fake.membersErrs = map[string]error{"PostHog/team-a": errors.New("read the members of a team with no rows")}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if errs := errors.Join(f.Teams[0].Errs...); errs != nil || f.Teams[0].MembersUnknown {
+		t.Errorf("team errs = %v and members unknown = %v, want neither", errs, f.Teams[0].MembersUnknown)
+	}
+}
+
+// The re-review candidates leave out drafts, so the section carries a reviewed
+// pull request that turned into a draft. The screen hides it until d like any
+// other draft.
+func TestADraftTeamRowNobodyReRequestedIsCarried(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	row.IsDraft = true
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(allUnasked(f)) != 1 || !allUnasked(f)[0].IsDraft {
+		t.Errorf("unasked = %+v, want the draft carried", allUnasked(f))
+	}
+}
+
+// The check runs once for a pull request two teams' searches return, so the
+// row is carried once.
+func TestARowTwoTeamsListIsCarriedOnce(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a", "PostHog/team-b"}
+	fake.requested[teamQuery("PostHog/team-b")] = []requests.PR{row}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := unaskedRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("unasked = %v, want %v", got, want)
+	}
+}
+
+// A check that fails ends the checks of the team's rows. A row an earlier check
+// found unasked is still carried, because that check finished.
+func TestARowFoundUnaskedBeforeAFailedCheckIsCarried(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	unasked := seedPR(teamRef(1), true)
+	failing := seedPR(teamRef(2), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{unasked, failing}
+	fake.requested[reviewedQuery] = []requests.PR{unasked, failing}
+	changedSince(fake, unasked.Ref)
+	fake.reviewErrs[failing.Ref] = errors.New("rate limited")
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := unaskedRefs(f), []string{unasked.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("unasked = %v, want %v", got, want)
+	}
+}
+
+// Only a row the check found unasked is carried. A row someone asked for again,
+// one the user reviewed at its head, one whose latest review approved, and one
+// the user never reviewed are not. A request the user made, such as docket's
+// hand back, does not count as asking again.
+func TestOnlyARowTheCheckFoundUnaskedIsCarried(t *testing.T) {
+	tests := []struct {
+		name     string
+		setup    func(fake *fakeGH, p requests.PR)
+		teamRows int
+		unasked  int
+	}{
+		{"asked again by the author", func(fake *fakeGH, p requests.PR) {
+			changedSince(fake, p.Ref)
+			fake.requestEvents = []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: start.Add(-time.Hour)}}
+		}, 1, 0},
+		{"asked again only by the user's own hand back", func(fake *fakeGH, p requests.PR) {
+			changedSince(fake, p.Ref)
+			fake.requestEvents = []requests.RequestEvent{{Requester: "haacked", Team: "PostHog/team-a", At: start.Add(-time.Hour)}}
+		}, 0, 1},
+		{"reviewed at its head", func(fake *fakeGH, p requests.PR) {
+			fake.reviewsFor[p.Ref] = []review.GHReview{reviewOf(review.StateCommented, "head", 24)}
+			fake.infoFor[p.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "head"}
+		}, 0, 0},
+		{"approved before the head moved", func(fake *fakeGH, p requests.PR) {
+			fake.reviewsFor[p.Ref] = []review.GHReview{reviewOf(review.StateApproved, "old", 24)}
+			fake.infoFor[p.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new"}
+		}, 1, 0},
+		{"never reviewed", func(*fakeGH, requests.PR) {}, 1, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, fake := candidateService(t)
+			svc.Cfg.Teams = []string{"PostHog/team-a"}
+			row := seedPR(teamRef(1), true)
+			fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+			fake.requested[reviewedQuery] = []requests.PR{row}
+			tt.setup(fake, row)
+
+			f, err := svc.Requests(context.Background(), false)
+			if err != nil {
+				t.Fatalf("Requests: %v", err)
+			}
+
+			if len(allUnasked(f)) != tt.unasked {
+				t.Errorf("unasked = %+v, want %d rows", allUnasked(f), tt.unasked)
+			}
+			if len(f.Teams[0].PRs) != tt.teamRows {
+				t.Errorf("team rows = %+v, want %d", f.Teams[0].PRs, tt.teamRows)
+			}
+		})
+	}
+}
+
+// A pull request the user's own search returned is never checked, so it is
+// never carried, however its reviews read.
+func TestAPullRequestAskedOfTheUserIsNotCarried(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	fake.requested[userQuery] = []requests.PR{row}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(allUnasked(f)) != 0 {
+		t.Errorf("unasked = %+v, want none", allUnasked(f))
+	}
+}
+
+// Looking for re-review candidates does not take a row out of the section.
+// requests.Group lists the pull request once, in the section.
+func TestRequestsWithRereviewStillCarriesTheUnaskedTeamRow(t *testing.T) {
+	svc, _, row := unaskedTeamRow(t)
+
+	f, err := svc.Requests(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := unaskedRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("unasked = %v, want %v", got, want)
+	}
+}
+
+// The team search lists open pull requests, but one can close before the check
+// reads its head. Its row would offer a review GitHub no longer wants.
+func TestAnUnaskedRowThatClosedIsNotCarried(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	fake.infoFor[row.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: review.PRClosed}
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got := unaskedRefs(f); len(got) != 0 {
+		t.Errorf("unasked = %v, want none", got)
+	}
+	if len(f.Teams[0].PRs) != 0 {
+		t.Errorf("team rows = %+v, want none", f.Teams[0].PRs)
+	}
+}
+
+// A candidate read that fails ends the candidate checks. The row the team check
+// found unasked stays in its section, because the team check already read
+// everything the section needs.
+func TestAFailedCandidateReadKeepsTheUnaskedTeamRow(t *testing.T) {
+	svc, fake, row := unaskedTeamRow(t)
+	other := seedPR(candRef(4), true)
+	fake.requested[reviewedQuery] = []requests.PR{row, other}
+	changedSince(fake, other.Ref)
+	failure := errors.New("HTTP 403: secondary rate limit")
+	fake.timelineErrs[other.Ref] = failure
+
+	f, err := svc.Requests(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := unaskedRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("unasked = %v, want %v", got, want)
+	}
+	if errs := f.Rereview.Errs; len(errs) != 1 || !errors.Is(errs[0], failure) {
+		t.Errorf("rereview errs = %v, want one that wraps %v", errs, failure)
+	}
+}

@@ -741,32 +741,6 @@ func TestAFailedCheckStillLeavesOutTheRowsFoundUnasked(t *testing.T) {
 	}
 }
 
-// A team's row that nobody asked the user to review again still changed since
-// the user's review, so it shows as a re-review candidate instead.
-func TestAnUnaskedTeamRowShowsAsACandidate(t *testing.T) {
-	svc, fake := candidateService(t)
-	svc.Cfg.Teams = []string{"PostHog/team-a"}
-	row := seedPR(teamRef(1), true)
-	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
-	fake.requested[reviewedQuery] = []requests.PR{row}
-	changedSince(fake, row.Ref)
-
-	f, err := svc.Requests(context.Background(), true)
-	if err != nil {
-		t.Fatalf("Requests: %v", err)
-	}
-
-	if len(f.Teams[0].PRs) != 0 {
-		t.Errorf("team rows = %+v, want none", f.Teams[0].PRs)
-	}
-	if got, want := candidateRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
-		t.Errorf("candidates = %v, want %v", got, want)
-	}
-	if fake.reads != 1 || fake.infoReads != 1 {
-		t.Errorf("read reviews %d and heads %d times, want once each, shared by the team check and the candidate", fake.reads, fake.infoReads)
-	}
-}
-
 // Only a comment or a request for changes makes a re-review candidate, so a
 // team row after an approval or a dismissed review keeps the rule that a new
 // head brings it back. A repository can dismiss an approval on a push and then
@@ -818,90 +792,6 @@ func TestATeamRowWhoseReviewRequestsCannotBeReadStays(t *testing.T) {
 	}
 	if !errors.Is(errors.Join(f.Teams[0].Errs...), failure) {
 		t.Errorf("err = %v, want the read's failure", errors.Join(f.Teams[0].Errs...))
-	}
-}
-
-// The team check already took an unasked row out of its team's list, so a
-// candidate check that fails must not leave the row out of both. The check
-// found that its head moved. Only the count of what landed is missing.
-func TestAFailedCandidateReadKeepsTheUnaskedTeamRows(t *testing.T) {
-	svc, fake := candidateService(t)
-	svc.Cfg.Teams = []string{"PostHog/team-a"}
-	failing, later, closed := seedPR(teamRef(1), true), seedPR(teamRef(2), true), seedPR(teamRef(3), true)
-	other := seedPR(candRef(4), true)
-	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{failing, later, closed}
-	fake.requested[reviewedQuery] = []requests.PR{failing, later, closed, other}
-	for _, p := range []requests.PR{failing, later, closed, other} {
-		changedSince(fake, p.Ref)
-	}
-	fake.infoFor[closed.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: review.PRClosed}
-	failure := errors.New("HTTP 403: secondary rate limit")
-	fake.timelineErrs[failing.Ref] = failure
-
-	f, err := svc.Requests(context.Background(), true)
-	if err != nil {
-		t.Fatalf("Requests: %v", err)
-	}
-
-	if len(f.Teams[0].PRs) != 0 {
-		t.Errorf("team rows = %+v, want none", f.Teams[0].PRs)
-	}
-	if got, want := candidateRefs(f), []string{failing.Ref.String(), later.Ref.String()}; !slices.Equal(got, want) {
-		t.Fatalf("candidates = %v, want %v: the unasked rows stay, and the closed one and the one no team listed do not", got, want)
-	}
-	reviewedAt := start.Add(-24 * time.Hour)
-	for _, c := range f.Rereview.Candidates {
-		if want := (requests.Changes{ReviewedAt: reviewedAt}); c.Changes != want {
-			t.Errorf("%s changes = %+v, want %+v, with no count", c.Ref, c.Changes, want)
-		}
-	}
-	if errs := f.Rereview.Errs; len(errs) != 1 || !errors.Is(errs[0], failure) {
-		t.Errorf("errs = %v, want one that wraps %v", errs, failure)
-	}
-	if fake.timelineReads != 1 {
-		t.Errorf("read the timeline %d times, want once: the check stops at the failure", fake.timelineReads)
-	}
-}
-
-// GitHub compares an owner and a repository name without case, and two searches
-// can spell one repository differently, as after a rename. What the team check
-// read under one spelling must answer for the other.
-func TestAFailedCandidateReadFindsWhatTheTeamCheckReadUnderAnotherSpelling(t *testing.T) {
-	svc, fake := candidateService(t)
-	svc.Cfg.Teams = []string{"PostHog/team-a"}
-	respelled := func(n int) pr.Ref { return pr.Ref{Org: "posthog", Repo: "POSTHOG", Number: n} }
-	var listed, reviewed []requests.PR
-	for n := 1; n <= 3; n++ {
-		listed = append(listed, seedPR(teamRef(n), true))
-		reviewed = append(reviewed, seedPR(respelled(n), true))
-		changedSince(fake, teamRef(n))
-		changedSince(fake, respelled(n))
-	}
-	fake.requested[teamQuery("PostHog/team-a")] = listed
-	fake.requested[reviewedQuery] = reviewed
-	closed := gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: review.PRClosed}
-	fake.infoFor[teamRef(3)], fake.infoFor[respelled(3)] = closed, closed
-	failure := errors.New("HTTP 403: secondary rate limit")
-	fake.timelineErrs[respelled(1)] = failure
-
-	f, err := svc.Requests(context.Background(), true)
-	if err != nil {
-		t.Fatalf("Requests: %v", err)
-	}
-
-	if got, want := candidateRefs(f), []string{respelled(1).String(), respelled(2).String()}; !slices.Equal(got, want) {
-		t.Fatalf("candidates = %v, want %v: the closed one stays out", got, want)
-	}
-	for _, c := range f.Rereview.Candidates {
-		if want := (requests.Changes{ReviewedAt: start.Add(-24 * time.Hour)}); c.Changes != want {
-			t.Errorf("%s changes = %+v, want %+v", c.Ref, c.Changes, want)
-		}
-	}
-	if errs := f.Rereview.Errs; len(errs) != 1 || !errors.Is(errs[0], failure) {
-		t.Errorf("errs = %v, want one that wraps %v", errs, failure)
-	}
-	if fake.reads != 3 || fake.infoReads != 3 {
-		t.Errorf("read reviews %d and heads %d times, want 3 each, shared by the team check and the candidates", fake.reads, fake.infoReads)
 	}
 }
 
