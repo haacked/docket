@@ -692,3 +692,30 @@ func TestGroupCountsTheTeamsItSearched(t *testing.T) {
 		t.Errorf("teams = %d, want 2", got)
 	}
 }
+
+func TestAskedSinceCountsOnlyARequestOfTheUserOrTheUsersTeamsBySomeoneElse(t *testing.T) {
+	since := time.Date(2026, 12, 8, 19, 10, 18, 0, time.UTC)
+	after := since.Add(time.Minute)
+	tests := []struct {
+		name  string
+		event RequestEvent
+		want  bool
+	}{
+		{"the author asks the team after", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: after}, true},
+		{"the author asks the user after", RequestEvent{Requester: "alice", Reviewer: "haacked", At: after}, true},
+		{"the slug in other letters", RequestEvent{Requester: "alice", Team: "posthog/Team-Feature-Flags", At: after}, true},
+		{"the user asks the team", RequestEvent{Requester: "Haacked", Team: "PostHog/team-feature-flags", At: after}, false},
+		{"a request at since", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: since}, false},
+		{"a request before since", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: since.Add(-time.Minute)}, false},
+		{"another team", RequestEvent{Requester: "alice", Team: "PostHog/team-replay", At: after}, false},
+		{"the team in another org", RequestEvent{Requester: "alice", Team: "Elsewhere/team-feature-flags", At: after}, false},
+		{"another person", RequestEvent{Requester: "alice", Reviewer: "bob", At: after}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := AskedSince([]RequestEvent{tt.event}, "haacked", []string{"PostHog/team-feature-flags"}, since); got != tt.want {
+				t.Errorf("AskedSince = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

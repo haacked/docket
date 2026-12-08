@@ -18,6 +18,10 @@ const userQuery = "user-review-requested:haacked"
 
 func candRef(n int) pr.Ref { return pr.Ref{Org: "o", Repo: "r", Number: n} }
 
+// teamRef is a pull request in the organization of the PostHog/team-a and
+// PostHog/team-b teams, so a request for either team counts on it.
+func teamRef(n int) pr.Ref { return pr.Ref{Org: "PostHog", Repo: "posthog", Number: n} }
+
 // seedPR is a pull request the reviewed-by search returns.
 func seedPR(ref pr.Ref, inOrg bool) requests.PR {
 	return requests.PR{Ref: ref, Title: ref.String(), Author: "alice", AuthorInOrg: inOrg, UpdatedAt: start.Add(-time.Hour)}
@@ -184,8 +188,8 @@ func TestRequestsReadsNothingForASeedAnotherSearchListedOrADraft(t *testing.T) {
 	askedOfMeUpper := seedPR(candRef(2), true)
 	upper := askedOfMeUpper
 	upper.Ref.Org, upper.Ref.Repo = "O", "R"
-	teamA := seedPR(candRef(3), true)
-	teamB := seedPR(candRef(4), true)
+	teamA := seedPR(teamRef(3), true)
+	teamB := seedPR(teamRef(4), true)
 	draft := seedPR(candRef(5), true)
 	draft.IsDraft = true
 	wanted := seedPR(candRef(6), false)
@@ -196,6 +200,7 @@ func TestRequestsReadsNothingForASeedAnotherSearchListedOrADraft(t *testing.T) {
 	for _, p := range []requests.PR{askedOfMe, askedOfMeUpper, teamA, teamB, draft, wanted} {
 		changedSince(fake, p.Ref)
 	}
+	fake.requestEvents = teamRequests("PostHog/team-a", "PostHog/team-b")
 	// A read of the pull requests asked of me or of the draft would end the
 	// checks with this error.
 	failure := errors.New("read a pull request that needs no check")
@@ -247,6 +252,9 @@ func TestATeamsPullRequestTheUserIsCaughtUpOnIsNoCandidate(t *testing.T) {
 	}
 	if fake.reads != 1 || fake.infoReads != 1 {
 		t.Errorf("read reviews %d and heads %d times, want once each, by the team check", fake.reads, fake.infoReads)
+	}
+	if fake.eventReads != 0 {
+		t.Errorf("read the review requests %d times, want none for a head the user reviewed", fake.eventReads)
 	}
 }
 
@@ -510,7 +518,8 @@ func TestAFailedReviewedSearchLeavesNoCandidatesAndSaysWhy(t *testing.T) {
 // The team rows and the candidates must agree on whether the user has
 // reviewed the head. Each case runs once through a team's search and once
 // through the candidates. The latest real review is a comment or a request for
-// changes in every case, so only the head decides.
+// changes in every case, and the author asked the team again after it, so only
+// the head decides.
 func TestTheTeamCheckAndTheCandidatesAgreeOnWhetherTheHeadWasReviewed(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -526,7 +535,7 @@ func TestTheTeamCheckAndTheCandidatesAgreeOnWhetherTheHeadWasReviewed(t *testing
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			seed := seedPR(candRef(1), true)
+			seed := seedPR(teamRef(1), true)
 			arrange := func(fake *fakeGH) {
 				fake.requested[reviewedQuery] = []requests.PR{seed}
 				fake.reviewsFor[seed.Ref] = tt.reviews
@@ -537,6 +546,7 @@ func TestTheTeamCheckAndTheCandidatesAgreeOnWhetherTheHeadWasReviewed(t *testing
 			teamSvc, teamFake := candidateService(t)
 			teamSvc.Cfg.Teams = []string{"PostHog/team-a"}
 			teamFake.requested[teamQuery("PostHog/team-a")] = []requests.PR{seed}
+			teamFake.requestEvents = teamRequests("PostHog/team-a")
 			arrange(teamFake)
 			teamF, err := teamSvc.Requests(context.Background(), false)
 			if err != nil {
@@ -585,5 +595,141 @@ func TestAPullRequestThatClosedAfterTheSearchIsNoCandidate(t *testing.T) {
 				t.Errorf("read timelines %d times, want none", fake.timelineReads)
 			}
 		})
+	}
+}
+
+// The user's latest review commented on "old" a day before start, and the head
+// is now "new". The author pushed since the review, so the team's row shows only
+// when someone other than the user asked the user or one of the user's teams to
+// review again after that review. docket's own handoff asks the team again as
+// the user. PostHog/posthog#144548 came back after every review that way.
+func TestATeamRowWhoseHeadMovedShowsOnlyWhenSomeoneAskedAgain(t *testing.T) {
+	reviewedAt := start.Add(-24 * time.Hour)
+	tests := []struct {
+		name   string
+		events []requests.RequestEvent
+		shows  bool
+	}{
+		{name: "nobody asked"},
+		{name: "the author asked the team before the review", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt.Add(-time.Hour)}}},
+		{name: "a request at the moment of the review", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt}}},
+		{name: "docket's handoff asked the team as the user", events: []requests.RequestEvent{{Requester: "haacked", Team: "PostHog/team-a", At: reviewedAt.Add(time.Second)}}},
+		{name: "the user's handoff in other letters", events: []requests.RequestEvent{{Requester: "HAACKED", Team: "PostHog/team-a", At: reviewedAt.Add(time.Second)}}},
+		{name: "the author asked another person", events: []requests.RequestEvent{{Requester: "alice", Reviewer: "bob", At: reviewedAt.Add(time.Hour)}}},
+		{name: "the author asked a team the user is not on", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-z", At: reviewedAt.Add(time.Hour)}}},
+		{name: "the author asked a team of the user's in another org", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-b", At: reviewedAt.Add(time.Hour)}}},
+		{name: "the author asked the team again", events: []requests.RequestEvent{{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt.Add(time.Hour)}}, shows: true},
+		{name: "the author asked the team in other letters", events: []requests.RequestEvent{{Requester: "alice", Team: "posthog/Team-A", At: reviewedAt.Add(time.Hour)}}, shows: true},
+		{name: "the author asked the user by name", events: []requests.RequestEvent{{Requester: "alice", Reviewer: "Haacked", At: reviewedAt.Add(time.Hour)}}, shows: true},
+		{name: "a request after the handoff", events: []requests.RequestEvent{
+			{Requester: "haacked", Team: "PostHog/team-a", At: reviewedAt.Add(time.Second)},
+			{Requester: "alice", Team: "PostHog/team-a", At: reviewedAt.Add(time.Hour)},
+		}, shows: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, fake := candidateService(t)
+			svc.Cfg.Teams = []string{"PostHog/team-a", "Elsewhere/team-b"}
+			row := seedPR(teamRef(1), true)
+			fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+			fake.requested[reviewedQuery] = []requests.PR{row}
+			changedSince(fake, row.Ref)
+			fake.requestEvents = tt.events
+
+			f, err := svc.Requests(context.Background(), false)
+			if err != nil {
+				t.Fatalf("Requests: %v", err)
+			}
+
+			if errs := errors.Join(f.Teams[0].Errs...); errs != nil {
+				t.Fatalf("team errs = %v, want none", errs)
+			}
+			if shows := len(f.Teams[0].PRs) == 1; shows != tt.shows {
+				t.Errorf("row shows = %v, want %v", shows, tt.shows)
+			}
+			if fake.eventReads != 1 {
+				t.Errorf("read the review requests %d times, want once", fake.eventReads)
+			}
+		})
+	}
+}
+
+// A team's row that nobody asked the user to review again still changed since
+// the user's review, so it shows as a re-review candidate instead.
+func TestAnUnaskedTeamRowShowsAsACandidate(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	row := seedPR(teamRef(1), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+	changedSince(fake, row.Ref)
+
+	f, err := svc.Requests(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(f.Teams[0].PRs) != 0 {
+		t.Errorf("team rows = %+v, want none", f.Teams[0].PRs)
+	}
+	if got, want := candidateRefs(f), []string{row.Ref.String()}; !slices.Equal(got, want) {
+		t.Errorf("candidates = %v, want %v", got, want)
+	}
+	if fake.reads != 1 || fake.infoReads != 1 {
+		t.Errorf("read reviews %d and heads %d times, want once each, shared by the team check and the candidate", fake.reads, fake.infoReads)
+	}
+}
+
+// Only a comment or a request for changes makes a re-review candidate, so a
+// team row after an approval or a dismissed review keeps the rule that a new
+// head brings it back. A repository can dismiss an approval on a push and then
+// need the user's approval again.
+func TestATeamRowAfterAnApprovalOrADismissalShowsWhenTheHeadMoves(t *testing.T) {
+	for _, state := range []string{review.StateApproved, review.StateDismissed} {
+		t.Run(state, func(t *testing.T) {
+			svc, fake := candidateService(t)
+			svc.Cfg.Teams = []string{"PostHog/team-a"}
+			row := seedPR(teamRef(1), true)
+			fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+			fake.requested[reviewedQuery] = []requests.PR{row}
+			fake.reviewsFor[row.Ref] = []review.GHReview{reviewOf(state, "old", 24)}
+			fake.infoFor[row.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new"}
+
+			f, err := svc.Requests(context.Background(), true)
+			if err != nil {
+				t.Fatalf("Requests: %v", err)
+			}
+
+			if len(f.Teams[0].PRs) != 1 {
+				t.Errorf("team rows = %+v, want the row kept", f.Teams[0].PRs)
+			}
+			if fake.eventReads != 0 {
+				t.Errorf("read the review requests %d times, want none", fake.eventReads)
+			}
+		})
+	}
+}
+
+// A row must not vanish because docket could not read who asked for a review.
+func TestATeamRowWhoseReviewRequestsCannotBeReadStays(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	row := seedPR(teamRef(1), true)
+	fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{row}
+	fake.requested[reviewedQuery] = []requests.PR{row}
+	changedSince(fake, row.Ref)
+	failure := errors.New("rate limited")
+	fake.requestEventsErr = failure
+
+	f, err := svc.Requests(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if len(f.Teams[0].PRs) != 1 {
+		t.Errorf("team rows = %+v, want the row kept", f.Teams[0].PRs)
+	}
+	if !errors.Is(errors.Join(f.Teams[0].Errs...), failure) {
+		t.Errorf("err = %v, want the read's failure", errors.Join(f.Teams[0].Errs...))
 	}
 }

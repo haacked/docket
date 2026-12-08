@@ -73,6 +73,31 @@ type Team struct {
 	Errs           []error
 }
 
+// RequestEvent is one review request made on a pull request: who asked, the
+// login or the team that was asked, as org/team, and when.
+type RequestEvent struct {
+	Requester string
+	Reviewer  string
+	Team      string
+	At        time.Time
+}
+
+// AskedSince reports whether someone other than me asked me or one of teams,
+// given as org/team, to review the pull request after since. A request I made
+// myself does not count. docket makes one when it hands a blocking review back
+// to the user's teams. That request asks nothing new of the user.
+func AskedSince(events []RequestEvent, me string, teams []string, since time.Time) bool {
+	return slices.ContainsFunc(events, func(e RequestEvent) bool {
+		if !e.At.After(since) || strings.EqualFold(e.Requester, me) {
+			return false
+		}
+		if e.Reviewer != "" {
+			return strings.EqualFold(e.Reviewer, me)
+		}
+		return has(teams, e.Team)
+	})
+}
+
 // Timeline is what a pull request's timeline says about its pushes: the SHAs
 // of its current commits in the timeline's order, and the time of each force
 // push. GitHub records no time for an ordinary push.

@@ -3,6 +3,7 @@ package gh
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/haacked/docket/internal/core/exec"
 	"github.com/haacked/docket/internal/core/pr"
+	"github.com/haacked/docket/internal/core/requests"
 	"github.com/haacked/docket/internal/core/review"
 )
 
@@ -509,35 +511,41 @@ func TestReviewCommentsFailsOnOutputThatIsNotJSON(t *testing.T) {
 	}
 }
 
-// The events API names a requested team by its slug alone. A person's request
-// carries no team at all.
-func TestRequestedTeamsListsEveryTeamEverRequested(t *testing.T) {
-	body := `[[{"event":"review_requested","requested_reviewer":{"login":"Copilot"}},` +
-		`{"event":"review_requested","requested_team":{"slug":"team-feature-flags"}}],` +
-		`[{"event":"review_request_removed","requested_team":{"slug":"team-feature-flags"}},` +
-		`{"event":"assigned","assignee":{"login":"haacked"}},` +
-		`{"event":"review_requested","requested_team":{"slug":"team-flags-platform"}},` +
-		`{"event":"review_requested","requested_team":{"slug":"team-feature-flags"}}]]`
+// The events API names a requested team by its slug alone and names who asked
+// in review_requester. RequestEvents adds the pull request's organization. These
+// events are from PostHog/posthog#144548, where haacked's handoff asked
+// team-feature-flags again after each review.
+func TestRequestEventsListsEveryReviewRequest(t *testing.T) {
+	body := `[[{"event":"review_requested","created_at":"2026-11-30T13:28:54Z","actor":{"login":"gustavohstrassburger"},"review_requester":{"login":"gustavohstrassburger"},"requested_team":{"slug":"team-feature-flags"}},` +
+		`{"event":"assigned","created_at":"2026-12-04T20:50:00Z","assignee":{"login":"haacked"}}],` +
+		`[{"event":"review_request_removed","created_at":"2026-12-05T10:00:00Z","review_requester":{"login":"haacked"},"requested_team":{"slug":"team-feature-flags"}},` +
+		`{"event":"review_requested","created_at":"2026-12-07T14:29:29Z","actor":{"login":"gustavohstrassburger"},"review_requester":{"login":"gustavohstrassburger"},"requested_reviewer":{"login":"haacked"}},` +
+		`{"event":"review_requested","created_at":"2026-12-07T23:23:20Z","actor":{"login":"haacked"},"review_requester":{"login":"haacked"},"requested_team":{"slug":"team-feature-flags"}}]]`
 	fake := &exec.Fake{Results: map[string]exec.Result{"repos/haacked/docket/issues/7/events": {Stdout: body}}}
 
-	slugs, err := New(fake).RequestedTeams(context.Background(), ref)
+	events, err := New(fake).RequestEvents(context.Background(), ref)
 	if err != nil {
-		t.Fatalf("RequestedTeams: %v", err)
+		t.Fatalf("RequestEvents: %v", err)
 	}
 
-	if want := []string{"team-feature-flags", "team-flags-platform"}; !slices.Equal(slugs, want) {
-		t.Errorf("slugs = %q, want %q, each once", slugs, want)
+	want := []requests.RequestEvent{
+		{Requester: "gustavohstrassburger", Team: "haacked/team-feature-flags", At: time.Date(2026, 11, 30, 13, 28, 54, 0, time.UTC)},
+		{Requester: "gustavohstrassburger", Reviewer: "haacked", At: time.Date(2026, 12, 7, 14, 29, 29, 0, time.UTC)},
+		{Requester: "haacked", Team: "haacked/team-feature-flags", At: time.Date(2026, 12, 7, 23, 23, 20, 0, time.UTC)},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Errorf("events = %+v, want %+v", events, want)
 	}
 	if line := fake.Calls[0].String(); !strings.Contains(line, "--paginate") || !strings.Contains(line, "--slurp") {
 		t.Errorf("command %s does not read every page", line)
 	}
 }
 
-func TestRequestedTeamsFailsOnOutputThatIsNotJSON(t *testing.T) {
+func TestRequestEventsFailsOnOutputThatIsNotJSON(t *testing.T) {
 	fake := &exec.Fake{Results: map[string]exec.Result{"events": {Stdout: "<html>502 Bad Gateway</html>"}}}
 
-	if _, err := New(fake).RequestedTeams(context.Background(), ref); err == nil {
-		t.Error("RequestedTeams succeeded on output that is not JSON")
+	if _, err := New(fake).RequestEvents(context.Background(), ref); err == nil {
+		t.Error("RequestEvents succeeded on output that is not JSON")
 	}
 }
 

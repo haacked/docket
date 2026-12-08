@@ -75,10 +75,10 @@ type fakeGH struct {
 	comments     map[int64][]string
 	commentsErr  error
 	commentReads int
-	// requestedTeams and requestedTeamsErr answer RequestedTeams. eventReads
+	// requestEvents and requestEventsErr answer RequestEvents. eventReads
 	// counts its calls too.
-	requestedTeams    []string
-	requestedTeamsErr error
+	requestEvents    []requests.RequestEvent
+	requestEventsErr error
 	// teamRequests records each RequestTeamReview call as "ref team,team".
 	teamRequests   []string
 	teamRequestErr error
@@ -177,9 +177,9 @@ func (f *fakeGH) ReviewComments(_ context.Context, _ pr.Ref, id int64) ([]string
 	return f.comments[id], f.commentsErr
 }
 
-func (f *fakeGH) RequestedTeams(context.Context, pr.Ref) ([]string, error) {
+func (f *fakeGH) RequestEvents(context.Context, pr.Ref) ([]requests.RequestEvent, error) {
 	f.eventReads++
-	return f.requestedTeams, f.requestedTeamsErr
+	return f.requestEvents, f.requestEventsErr
 }
 
 func (f *fakeGH) RequestTeamReview(_ context.Context, ref pr.Ref, teams []string) error {

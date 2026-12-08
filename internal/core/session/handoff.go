@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/haacked/docket/internal/core/pr"
+	"github.com/haacked/docket/internal/core/requests"
 	"github.com/haacked/docket/internal/core/review"
 )
 
@@ -143,12 +144,11 @@ func (s *Service) requestedTeamsOfMine(ctx context.Context, ref pr.Ref) ([]strin
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	requested, err := s.GH.RequestedTeams(ctx, ref)
+	events, err := s.GH.RequestEvents(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(candidates, func(team string) bool {
-		_, slug, _ := strings.Cut(team, "/")
-		return !slices.ContainsFunc(requested, func(r string) bool { return strings.EqualFold(r, slug) })
+		return !slices.ContainsFunc(events, func(e requests.RequestEvent) bool { return strings.EqualFold(e.Team, team) })
 	}), nil
 }
