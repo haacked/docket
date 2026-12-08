@@ -364,10 +364,10 @@ func (c *caughtUpCheck) candidate(ctx context.Context, p requests.PR) (requests.
 func (c *caughtUpCheck) uncounted(seeds []requests.PR) []requests.Candidate {
 	var out []requests.Candidate
 	for _, p := range seeds {
-		if !slices.ContainsFunc(c.unasked, p.Ref.Equal) || c.readHeads[p.Ref].State.Closed() {
+		if !slices.ContainsFunc(c.unasked, p.Ref.Equal) || c.readHeads[cacheKey(p.Ref)].State.Closed() {
 			continue
 		}
-		latest, _ := review.LatestReview(c.readReviews[p.Ref], c.me)
+		latest, _ := review.LatestReview(c.readReviews[cacheKey(p.Ref)], c.me)
 		out = append(out, requests.Candidate{PR: p, Changes: requests.CountChanges(requests.Timeline{}, latest)})
 	}
 	return out
@@ -444,13 +444,20 @@ type caughtUpCheck struct {
 	// review and that nobody asked the user to review again.
 	unasked []pr.Ref
 	// readReviews and readHeads hold what the check read for each pull request,
-	// so a row it left out as unasked costs no second read as a candidate.
+	// so a row it left out as unasked costs no second read as a candidate. Both
+	// are keyed by cacheKey, because two searches can spell one repository in
+	// different letter case.
 	readReviews map[pr.Ref][]review.GHReview
 	readHeads   map[pr.Ref]gh.PRInfo
 }
 
+// cacheKey gives every reference that Ref.Equal matches the same map key.
+func cacheKey(ref pr.Ref) pr.Ref {
+	return pr.Ref{Org: strings.ToLower(ref.Org), Repo: strings.ToLower(ref.Repo), Number: ref.Number}
+}
+
 func (c *caughtUpCheck) reviews(ctx context.Context, ref pr.Ref) ([]review.GHReview, error) {
-	if reviews, ok := c.readReviews[ref]; ok {
+	if reviews, ok := c.readReviews[cacheKey(ref)]; ok {
 		return reviews, nil
 	}
 	reviews, err := c.s.GH.Reviews(ctx, ref)
@@ -460,12 +467,12 @@ func (c *caughtUpCheck) reviews(ctx context.Context, ref pr.Ref) ([]review.GHRev
 	if c.readReviews == nil {
 		c.readReviews = map[pr.Ref][]review.GHReview{}
 	}
-	c.readReviews[ref] = reviews
+	c.readReviews[cacheKey(ref)] = reviews
 	return reviews, nil
 }
 
 func (c *caughtUpCheck) head(ctx context.Context, ref pr.Ref) (gh.PRInfo, error) {
-	if info, ok := c.readHeads[ref]; ok {
+	if info, ok := c.readHeads[cacheKey(ref)]; ok {
 		return info, nil
 	}
 	info, err := c.s.GH.PR(ctx, ref)
@@ -475,7 +482,7 @@ func (c *caughtUpCheck) head(ctx context.Context, ref pr.Ref) (gh.PRInfo, error)
 	if c.readHeads == nil {
 		c.readHeads = map[pr.Ref]gh.PRInfo{}
 	}
-	c.readHeads[ref] = info
+	c.readHeads[cacheKey(ref)] = info
 	return info, nil
 }
 

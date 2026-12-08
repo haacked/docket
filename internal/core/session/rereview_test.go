@@ -863,6 +863,48 @@ func TestAFailedCandidateReadKeepsTheUnaskedTeamRows(t *testing.T) {
 	}
 }
 
+// GitHub compares an owner and a repository name without case, and two searches
+// can spell one repository differently, as after a rename. What the team check
+// read under one spelling must answer for the other.
+func TestAFailedCandidateReadFindsWhatTheTeamCheckReadUnderAnotherSpelling(t *testing.T) {
+	svc, fake := candidateService(t)
+	svc.Cfg.Teams = []string{"PostHog/team-a"}
+	respelled := func(n int) pr.Ref { return pr.Ref{Org: "posthog", Repo: "POSTHOG", Number: n} }
+	var listed, reviewed []requests.PR
+	for n := 1; n <= 3; n++ {
+		listed = append(listed, seedPR(teamRef(n), true))
+		reviewed = append(reviewed, seedPR(respelled(n), true))
+		changedSince(fake, teamRef(n))
+		changedSince(fake, respelled(n))
+	}
+	fake.requested[teamQuery("PostHog/team-a")] = listed
+	fake.requested[reviewedQuery] = reviewed
+	closed := gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: review.PRClosed}
+	fake.infoFor[teamRef(3)], fake.infoFor[respelled(3)] = closed, closed
+	failure := errors.New("HTTP 403: secondary rate limit")
+	fake.timelineErrs[respelled(1)] = failure
+
+	f, err := svc.Requests(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Requests: %v", err)
+	}
+
+	if got, want := candidateRefs(f), []string{respelled(1).String(), respelled(2).String()}; !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v: the closed one stays out", got, want)
+	}
+	for _, c := range f.Rereview.Candidates {
+		if want := (requests.Changes{ReviewedAt: start.Add(-24 * time.Hour)}); c.Changes != want {
+			t.Errorf("%s changes = %+v, want %+v", c.Ref, c.Changes, want)
+		}
+	}
+	if errs := f.Rereview.Errs; len(errs) != 1 || !errors.Is(errs[0], failure) {
+		t.Errorf("errs = %v, want one that wraps %v", errs, failure)
+	}
+	if fake.reads != 3 || fake.infoReads != 3 {
+		t.Errorf("read reviews %d and heads %d times, want 3 each, shared by the team check and the candidates", fake.reads, fake.infoReads)
+	}
+}
+
 // One refresh judges every row against the teams it searched for. The config
 // watcher can replace the teams while the checks run.
 func TestAConfigReloadDuringTheChecksJudgesEveryRowByTheSameTeams(t *testing.T) {
