@@ -268,13 +268,18 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 		if prs, team.Unasked, err = check.drop(ctx, prs); err != nil {
 			errs = append(errs, fmt.Errorf("could not tell which of these you already reviewed: %w", err))
 		}
-		if prs, err = s.fillStarters(ctx, prs, mine, starters); err != nil {
+		prs, team.Unasked = slices.Clone(prs), slices.Clone(team.Unasked)
+		targets := make([]*requests.PR, 0, len(prs)+len(team.Unasked))
+		for i := range prs {
+			targets = append(targets, &prs[i])
+		}
+		for i := range team.Unasked {
+			targets = append(targets, &team.Unasked[i].PR)
+		}
+		if err = s.fillStarters(ctx, targets, mine, starters); err != nil {
 			errs = append(errs, err)
 		}
 		prs = slices.DeleteFunc(prs, func(p requests.PR) bool { return ownPR(p.Owner(), me) })
-		if team.Unasked, err = s.fillCandidateStarters(ctx, team.Unasked, mine, starters); err != nil {
-			errs = append(errs, err)
-		}
 		team.Unasked = slices.DeleteFunc(team.Unasked, func(c requests.Candidate) bool { return ownPR(c.Owner(), me) })
 		if len(prs) > 0 {
 			if team.Members, err = s.GH.TeamMembers(ctx, slug); err != nil {
@@ -363,9 +368,8 @@ func (c *caughtUpCheck) candidate(ctx context.Context, p requests.PR) (requests.
 // known holds the starters already read, so a pull request that two teams'
 // searches return is read once. The first read that fails ends the reads. The
 // pull requests it did not reach keep an empty StartedBy.
-func (s *Service) fillStarters(ctx context.Context, prs, mine []requests.PR, known map[pr.Ref]string) ([]requests.PR, error) {
-	prs = slices.Clone(prs)
-	for i, p := range prs {
+func (s *Service) fillStarters(ctx context.Context, prs []*requests.PR, mine []requests.PR, known map[pr.Ref]string) error {
+	for _, p := range prs {
 		if !p.PersonStarted || slices.ContainsFunc(mine, func(m requests.PR) bool { return m.Ref.Equal(p.Ref) }) {
 			continue
 		}
@@ -373,27 +377,13 @@ func (s *Service) fillStarters(ctx context.Context, prs, mine []requests.PR, kno
 		if !ok {
 			var err error
 			if starter, err = s.GH.FirstAssignee(ctx, p.Ref, p.Author); err != nil {
-				return prs, fmt.Errorf("could not tell who started %s: %w", p.Ref, err)
+				return fmt.Errorf("could not tell who started %s: %w", p.Ref, err)
 			}
 			known[p.Ref] = starter
 		}
-		prs[i].StartedBy = starter
+		p.StartedBy = starter
 	}
-	return prs, nil
-}
-
-// fillCandidateStarters runs fillStarters over the pull requests of cs.
-func (s *Service) fillCandidateStarters(ctx context.Context, cs []requests.Candidate, mine []requests.PR, known map[pr.Ref]string) ([]requests.Candidate, error) {
-	prs := make([]requests.PR, len(cs))
-	for i, c := range cs {
-		prs[i] = c.PR
-	}
-	prs, err := s.fillStarters(ctx, prs, mine, known)
-	cs = slices.Clone(cs)
-	for i := range cs {
-		cs[i].PR = prs[i]
-	}
-	return cs, err
+	return nil
 }
 
 // Assign adds the user to the pull request's assignees, which tells the user's
