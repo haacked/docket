@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -135,6 +136,19 @@ func TestAnUnaskedRowClaimsNoRequest(t *testing.T) {
 	}
 }
 
+// styledLineOf is lineOf for a view that still carries its styles. It fails the
+// test when the view draws no row for the pull request.
+func styledLineOf(t *testing.T, view string, n int) string {
+	t.Helper()
+	for _, l := range strings.Split(view, "\n") {
+		if strings.Contains(ansi.Strip(l), fmt.Sprintf("o/r#%d ", n)) {
+			return l
+		}
+	}
+	t.Fatalf("no line for #%d:\n%s", n, view)
+	return ""
+}
+
 // The section is drawn faint, because nobody asked for the review. The row
 // under the cursor stays faint too.
 func TestAnUnaskedRowIsDrawnFaint(t *testing.T) {
@@ -145,15 +159,11 @@ func TestAnUnaskedRowIsDrawnFaint(t *testing.T) {
 			m, _ = m.Update(key("G"))
 		}
 
-		for _, line := range strings.Split(m.View(), "\n") {
-			if !strings.Contains(line, "o/r#5") {
-				continue
-			}
-			// The metadata is always faint, so only the start of the line tells
-			// whether the row itself is.
-			if !strings.HasPrefix(line, "\x1b[2m") && !strings.HasPrefix(line, "\x1b[1;2m") && !strings.HasPrefix(line, "\x1b[2;1m") {
-				t.Errorf("selected %v: #5 is not faint: %q", selected, line)
-			}
+		line := styledLineOf(t, m.View(), 5)
+		// The metadata is always faint, so only the start of the line tells
+		// whether the row itself is.
+		if !strings.HasPrefix(line, "\x1b[2m") && !strings.HasPrefix(line, "\x1b[1;2m") && !strings.HasPrefix(line, "\x1b[2;1m") {
+			t.Errorf("selected %v: #5 is not faint: %q", selected, line)
 		}
 	}
 }
@@ -163,10 +173,8 @@ func TestARowAskedOfYouIsNotDrawnFaintBesideTheUnaskedSection(t *testing.T) {
 	m.Styles = Styles{Dim: lipgloss.NewStyle().Faint(true)}
 	m, _ = m.Update(key("G"))
 
-	for _, line := range strings.Split(m.View(), "\n") {
-		if strings.Contains(line, "o/r#1 ") && strings.HasPrefix(line, "\x1b[2m") {
-			t.Errorf("#1 is faint: %q", line)
-		}
+	if line := styledLineOf(t, m.View(), 1); strings.HasPrefix(line, "\x1b[2m") {
+		t.Errorf("#1 is faint: %q", line)
 	}
 }
 
@@ -313,5 +321,52 @@ func TestOOnAnUnaskedRowWithARecordOpensItsRecord(t *testing.T) {
 
 	if got, want := sent(t, cmd), (msg.OpenOnGitHub{ID: "rec-9"}); got != want {
 		t.Errorf("o sent %#v, want %#v", got, want)
+	}
+}
+
+// c, d, and p change which rows are drawn above the cursor. The cursor stays on
+// its pull request while that pull request is still drawn.
+func TestATogglePressedOnAnUnaskedRowKeepsTheCursorOnIt(t *testing.T) {
+	draft := teamRow(2)
+	draft.IsDraft = true
+	withCandidates := withUnasked(rows(row(1, "")), rows(draft, teamRow(3)), rows(coveredRow(4)), rows(unaskedRow(5)))
+	withCandidates.Sections[4].Rows = rows(candidateRow(7, twoCommits))
+	withCandidates.Rereview = true
+	for _, keys := range [][]string{{"c"}, {"c", "c"}, {"d"}, {"d", "d"}, {"p"}, {"p", "c"}, {"p", "c", "c"}, {"c", "d", "p", "c", "d"}} {
+		m := drawn(withCandidates)
+		for m.Cursor < len(m.rows())-1 {
+			m, _ = m.Update(key("j"))
+		}
+		if selected, _ := m.Selected(); selected.Ref.Number != 5 {
+			t.Fatalf("selected = %v, want the unasked #5", selected.Ref)
+		}
+
+		for _, k := range keys {
+			m, _ = m.Update(key(k))
+		}
+		_, cmd := m.Update(key("o"))
+
+		if got, want := sent(t, cmd), (msg.OpenPullRequest{URL: row(5, "").Ref.URL()}); got != want {
+			t.Errorf("after %v, o sent %#v, want %#v", keys, got, want)
+		}
+	}
+}
+
+// A candidate is drawn below the covered rows too, so c pressed on one keeps
+// the cursor on it.
+func TestCPressedOnACandidateKeepsTheCursorOnIt(t *testing.T) {
+	l := withUnasked(rows(row(1, "")), nil, rows(coveredRow(4)), nil)
+	l.Sections[4].Rows = rows(candidateRow(7, twoCommits))
+	l.Rereview = true
+	for _, keys := range [][]string{{"c"}, {"c", "c"}} {
+		m, _ := shown(t, drawn(l)).Update(key("G"))
+
+		for _, k := range keys {
+			m, _ = m.Update(key(k))
+		}
+
+		if selected, _ := m.Selected(); selected.Ref.Number != 7 {
+			t.Errorf("after %v, selected = %v, want the candidate #7", keys, selected.Ref)
+		}
 	}
 }

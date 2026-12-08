@@ -87,6 +87,19 @@ func New(styles Styles, engine string) Model {
 // record, because a batch would skip it and the mark would claim otherwise.
 func (m Model) SetList(list requests.List) Model {
 	selected, had := m.Selected()
+	return m.relist(list, selected, had)
+}
+
+// toggled applies flip, which changes which rows the screen draws, and keeps
+// the cursor on the pull request it was on. Selected reads what flip changes,
+// so it runs first.
+func (m Model) toggled(flip func(*Model)) Model {
+	selected, had := m.Selected()
+	flip(&m)
+	return m.relist(m.all, selected, had)
+}
+
+func (m Model) relist(list requests.List, selected requests.Row, had bool) Model {
 	m.all, m.Sections = list, list.Sections
 	if !m.ShowDrafts {
 		m.Sections = withoutDrafts(list.Sections)
@@ -245,14 +258,11 @@ func (m Model) Update(message tea.Msg) (Model, tea.Cmd) {
 		}
 		return m, msg.Send(msg.RefreshRequests{})
 	case "d":
-		m.ShowDrafts = !m.ShowDrafts
-		return m.SetList(m.all), nil
+		return m.toggled(func(m *Model) { m.ShowDrafts = !m.ShowDrafts }), nil
 	case "c":
-		m.ShowCovered = !m.ShowCovered
-		return m.SetList(m.all), nil
+		return m.toggled(func(m *Model) { m.ShowCovered = !m.ShowCovered }), nil
 	case "p":
-		m.ShowRereview = !m.ShowRereview
-		m = m.SetList(m.all)
+		m = m.toggled(func(m *Model) { m.ShowRereview = !m.ShowRereview })
 		if m.ShowRereview && !m.all.Rereview && !m.Loading {
 			return m, msg.Send(msg.RefreshRequests{})
 		}

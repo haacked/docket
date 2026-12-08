@@ -362,3 +362,103 @@ func TestAFailedCandidateReadKeepsTheUnaskedTeamRow(t *testing.T) {
 		t.Errorf("rereview errs = %v, want one that wraps %v", errs, failure)
 	}
 }
+
+// A check that fails leaves the first team the rows it did not reach. A later
+// team that lists one of them can still finish its check, and the first team
+// then no longer lists it, because requests.Group counts a pull request under
+// the first list that has it.
+func TestARowALaterTeamChecksLeavesTheTeamWhoseCheckFailed(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(fake *fakeGH, ref pr.Ref)
+		unasked int
+	}{
+		{"found unasked", func(fake *fakeGH, ref pr.Ref) { changedSince(fake, ref) }, 1},
+		{"found caught up", func(fake *fakeGH, ref pr.Ref) {
+			fake.reviewsFor[ref] = []review.GHReview{reviewOf(review.StateCommented, "head", 24)}
+			fake.infoFor[ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "head"}
+		}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, fake := candidateService(t)
+			svc.Cfg.Teams = []string{"PostHog/team-a", "PostHog/team-b"}
+			failing := seedPR(teamRef(1), true)
+			later := seedPR(teamRef(2), true)
+			fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{failing, later}
+			fake.requested[teamQuery("PostHog/team-b")] = []requests.PR{later}
+			fake.requested[reviewedQuery] = []requests.PR{failing, later}
+			fake.reviewErrs[failing.Ref] = errors.New("rate limited")
+			tt.setup(fake, later.Ref)
+
+			f, err := svc.Requests(context.Background(), false)
+			if err != nil {
+				t.Fatalf("Requests: %v", err)
+			}
+
+			if rows := f.Teams[0].PRs; len(rows) != 1 || !rows[0].Ref.Equal(failing.Ref) {
+				t.Errorf("team-a rows = %+v, want only #1, which docket could not check", rows)
+			}
+			if len(f.Teams[1].PRs) != 0 {
+				t.Errorf("team-b rows = %+v, want none", f.Teams[1].PRs)
+			}
+			if got := unaskedRefs(f); len(got) != tt.unasked {
+				t.Errorf("unasked = %v, want %d rows", got, tt.unasked)
+			}
+			if tt.unasked == 1 {
+				list := requests.Group(f, nil)
+				for _, s := range list.Sections {
+					for _, r := range s.Rows {
+						if r.Ref.Equal(later.Ref) && s.Kind != requests.NotRequested {
+							t.Errorf("#2 is in section %d, want NotRequested", s.Kind)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// The head read already says the pull request merged or closed, so the check
+// leaves the row out without reading the review requests. A failure of that
+// read would otherwise keep the row and end the checks of the team's other
+// rows.
+func TestARowThatClosedIsLeftOutWithoutReadingTheReviewRequests(t *testing.T) {
+	tests := []struct {
+		name    string
+		state   review.PRState
+		reviews []review.GHReview
+	}{
+		{"merged after a comment", review.PRMerged, []review.GHReview{reviewOf(review.StateCommented, "old", 24)}},
+		{"closed after a request for changes", review.PRClosed, []review.GHReview{reviewOf(review.StateChangesRequested, "old", 24)}},
+		{"merged after an approval", review.PRMerged, []review.GHReview{reviewOf(review.StateApproved, "old", 24)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, fake, closed := unaskedTeamRow(t)
+			next := seedPR(teamRef(2), true)
+			fake.requested[teamQuery("PostHog/team-a")] = []requests.PR{closed, next}
+			fake.requested[reviewedQuery] = []requests.PR{closed, next}
+			fake.reviewsFor[closed.Ref] = tt.reviews
+			fake.infoFor[closed.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "new", State: tt.state}
+			fake.reviewsFor[next.Ref] = []review.GHReview{reviewOf(review.StateCommented, "head", 24)}
+			fake.infoFor[next.Ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "head"}
+			fake.requestEventsErr = errors.New("HTTP 403")
+
+			f, err := svc.Requests(context.Background(), false)
+			if err != nil {
+				t.Fatalf("Requests: %v", err)
+			}
+
+			if len(f.Teams[0].PRs) != 0 || len(allUnasked(f)) != 0 {
+				t.Errorf("team rows = %+v, unasked = %+v, want neither row listed", f.Teams[0].PRs, allUnasked(f))
+			}
+			if len(f.Teams[0].Errs) != 0 {
+				t.Errorf("errs = %v, want none", f.Teams[0].Errs)
+			}
+			if fake.eventReads != 0 {
+				t.Errorf("read the review requests %d times, want none", fake.eventReads)
+			}
+		})
+	}
+}

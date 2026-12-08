@@ -290,6 +290,11 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 		team.PRs, team.Errs = prs, errs
 		f.Teams = append(f.Teams, team)
 	}
+	// A team whose check failed keeps the rows that check did not reach. A later
+	// team's check can still find one of them caught up or unasked.
+	for i := range f.Teams {
+		f.Teams[i].PRs = check.kept(f.Teams[i].PRs)
+	}
 	if rereview {
 		f.Rereview = s.rereviewCandidates(ctx, &check, f)
 	}
@@ -429,7 +434,7 @@ type caughtUpCheck struct {
 	searchErr error
 	skip      []pr.Ref
 	// caught holds the pull requests the user reviewed at their head, and the
-	// ones that would be unasked but closed after the search listed them.
+	// ones whose head read says they closed after the search listed them.
 	caught []pr.Ref
 	// unasked holds the pull requests whose head moved since the user's latest
 	// review and that nobody asked the user to review again.
@@ -554,7 +559,9 @@ func (c *caughtUpCheck) standing(ctx context.Context, ref pr.Ref) (standing, rev
 	if err != nil {
 		return owed, review.GHReview{}, err
 	}
-	if review.CaughtUp(reviews, c.me, info.HeadRefOid) {
+	// A pull request that closed after the search listed it asks nothing of the
+	// user, and no section lists it.
+	if info.State.Closed() || review.CaughtUp(reviews, c.me, info.HeadRefOid) {
 		return caughtUp, review.GHReview{}, nil
 	}
 	// Only a revisitable review leaves the row a re-review candidate. Hiding the
@@ -570,11 +577,6 @@ func (c *caughtUpCheck) standing(ctx context.Context, ref pr.Ref) (standing, rev
 	}
 	if requests.AskedSince(events, c.me, c.teams, *latest.SubmittedAt) {
 		return owed, review.GHReview{}, nil
-	}
-	// A pull request that closed after the search listed it asks nothing of the
-	// user, and no section lists it.
-	if info.State.Closed() {
-		return caughtUp, review.GHReview{}, nil
 	}
 	return unasked, latest, nil
 }
