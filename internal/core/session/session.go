@@ -289,16 +289,16 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 // rereviewCandidates lists the open pull requests the user reviewed without
 // approving, that do not ask for the user's review, and whose head is not a
 // commit any real review of the user's was made on. A team row the caught-up
-// check left out as unasked counts as one that does not ask. Authors often push changes
-// and forget to ask again, so no request lists these.
+// check left out as unasked counts as one that does not ask. Authors often push
+// changes and forget to ask again, so no request lists these.
 //
 // It starts from the reviewed-by search the caught-up check shares. It skips a
 // draft, a pull request another search listed, and one the caught-up check
 // found caught up before it reads anything. It reads the reviews, then the head
 // only when the latest real review is a comment or a request for changes, then
 // the timeline only when the head moved. It reuses the reviews and the head the
-// caught-up check already read. The first failed read ends the checks,
-// because the likely cause is a rate limit. The candidates found before it
+// caught-up check already read. The first failed read ends the checks, because
+// the likely cause is a rate limit. The candidates found before it
 // stay, and a pull request it did not finish never shows, because its row
 // would claim that the head moved.
 func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, f requests.Fetched) *requests.Rereview {
