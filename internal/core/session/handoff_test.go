@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/haacked/docket/internal/core/requests"
 	"github.com/haacked/docket/internal/core/review"
 )
 
@@ -16,11 +17,20 @@ import (
 // one of those two to review it, and a team the user is not on.
 func handoffService(t *testing.T) (*Service, *fakeGH, review.Record) {
 	t.Helper()
-	ghc := &fakeGH{login: "haacked", info: prInfo(), requestedTeams: []string{"core", "web"}}
+	ghc := &fakeGH{login: "haacked", info: prInfo(), requestEvents: teamRequests("haacked/core", "haacked/web")}
 	svc, _ := newService(t, ghc, newFakeGit())
 	svc.Cfg.Teams = []string{"haacked/core", "haacked/ops", "posthog/core"}
 	rec := drafted(t, svc, ghc, unlisted)
 	return svc, ghc, rec
+}
+
+// teamRequests is a request by the author for each team, given as org/team.
+func teamRequests(teams ...string) []requests.RequestEvent {
+	var events []requests.RequestEvent
+	for _, team := range teams {
+		events = append(events, requests.RequestEvent{Requester: "alice", Team: team, At: start})
+	}
+	return events
 }
 
 func TestSubmittingRequestChangesHandsTheReviewBackToTheTeam(t *testing.T) {
@@ -146,16 +156,16 @@ func TestHandoffWithNoRequestedTeamOfMineStillUnassigns(t *testing.T) {
 		teams     []string
 		requested []string
 	}{
-		{"none of my teams was requested", []string{"haacked/ops"}, []string{"core"}},
-		{"my team is in another org", []string{"posthog/core"}, []string{"core"}},
+		{"none of my teams was requested", []string{"haacked/ops"}, []string{"haacked/core"}},
+		{"my team is in another org", []string{"posthog/core"}, []string{"haacked/core"}},
 		{"no team was requested", []string{"haacked/core"}, nil},
-		{"I configured no teams", nil, []string{"core"}},
+		{"I configured no teams", nil, []string{"haacked/core"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc, ghc, rec := handoffService(t)
 			svc.Cfg.Teams = tt.teams
-			ghc.requestedTeams = tt.requested
+			ghc.requestEvents = teamRequests(tt.requested...)
 
 			_, handoff, err := svc.Submit(context.Background(), rec, review.EventRequestChanges, "")
 			if err != nil {
@@ -196,7 +206,7 @@ func TestAHandoffThatFailsStillCountsTheSubmit(t *testing.T) {
 		{
 			name:       "the requested teams cannot be read",
 			event:      review.EventRequestChanges,
-			breakIt:    func(f *fakeGH) { f.requestedTeamsErr = failure },
+			breakIt:    func(f *fakeGH) { f.requestEventsErr = failure },
 			unassigned: true,
 			unassigns:  1,
 		},

@@ -73,6 +73,45 @@ type Team struct {
 	Errs           []error
 }
 
+// RequestEvent is one review request made on a pull request: who asked, the
+// login or the team that was asked, as org/team, and when. Removed marks the
+// event that took such a request back.
+type RequestEvent struct {
+	Requester string
+	Reviewer  string
+	Team      string
+	At        time.Time
+	Removed   bool
+}
+
+// AskedSince reports whether someone other than me asked me or one of teams,
+// given as org/team, to review the pull request after since. A request I made
+// myself does not count. docket makes one when it hands a blocking review back
+// to the user's teams. That request asks nothing new of the user. A request
+// that a later event removed does not count either. The events must be in the
+// order they happened.
+func AskedSince(events []RequestEvent, me string, teams []string, since time.Time) bool {
+	for i, e := range events {
+		if e.Removed || !e.At.After(since) || strings.EqualFold(e.Requester, me) {
+			continue
+		}
+		asksMe := has(teams, e.Team)
+		if e.Reviewer != "" {
+			asksMe = strings.EqualFold(e.Reviewer, me)
+		}
+		if !asksMe {
+			continue
+		}
+		removed := slices.ContainsFunc(events[i+1:], func(r RequestEvent) bool {
+			return r.Removed && strings.EqualFold(r.Reviewer, e.Reviewer) && strings.EqualFold(r.Team, e.Team)
+		})
+		if !removed {
+			return true
+		}
+	}
+	return false
+}
+
 // Timeline is what a pull request's timeline says about its pushes: the SHAs
 // of its current commits in the timeline's order, and the time of each force
 // push. GitHub records no time for an ordinary push.

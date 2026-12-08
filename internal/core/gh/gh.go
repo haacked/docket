@@ -46,7 +46,7 @@ type GitHub interface {
 	Assign(ctx context.Context, ref pr.Ref, login string) error
 	Unassign(ctx context.Context, ref pr.Ref, login string) (bool, error)
 	ReviewComments(ctx context.Context, ref pr.Ref, reviewID int64) ([]string, error)
-	RequestedTeams(ctx context.Context, ref pr.Ref) ([]string, error)
+	RequestEvents(ctx context.Context, ref pr.Ref) ([]requests.RequestEvent, error)
 	RequestTeamReview(ctx context.Context, ref pr.Ref, teams []string) error
 }
 
@@ -301,12 +301,16 @@ func (c *CLI) TeamMembers(ctx context.Context, team string) ([]string, error) {
 
 // issueEvent is one entry of the issue events API. That API puts the assignee
 // of an assigned event in both "assignee" and "actor", so only "assigner" says
-// who made the assignment. A review_requested event names a team by slug alone.
+// who made the assignment. A review_requested event names who asked in
+// "review_requester" and a team by slug alone.
 type issueEvent struct {
-	Event         string        `json:"event"`
-	Assigner      review.GHUser `json:"assigner"`
-	Assignee      review.GHUser `json:"assignee"`
-	RequestedTeam *teamSlug     `json:"requested_team"`
+	Event             string        `json:"event"`
+	CreatedAt         time.Time     `json:"created_at"`
+	Assigner          review.GHUser `json:"assigner"`
+	Assignee          review.GHUser `json:"assignee"`
+	ReviewRequester   review.GHUser `json:"review_requester"`
+	RequestedReviewer review.GHUser `json:"requested_reviewer"`
+	RequestedTeam     *teamSlug     `json:"requested_team"`
 }
 
 type teamSlug struct {
@@ -441,23 +445,28 @@ func (c *CLI) ReviewComments(ctx context.Context, ref pr.Ref, reviewID int64) ([
 	return bodies, nil
 }
 
-// RequestedTeams lists the slug of every team that was ever asked to review the
-// pull request, each once, including a team whose request a review has since
-// fulfilled. GitHub can only request a team of the repository's own
-// organization, so the slug is enough to name it.
-func (c *CLI) RequestedTeams(ctx context.Context, ref pr.Ref) ([]string, error) {
+// RequestEvents lists every review request made on the pull request, including
+// one that a review has since fulfilled, and every removal of one, in the order
+// they happened. The events API names a team by its slug alone, because a
+// request can only name a team of the repository's own organization.
+// RequestEvents names each team as org/team.
+func (c *CLI) RequestEvents(ctx context.Context, ref pr.Ref) ([]requests.RequestEvent, error) {
 	events, err := c.issueEvents(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	var slugs []string
+	var out []requests.RequestEvent
 	for _, e := range events {
-		if e.Event != "review_requested" || e.RequestedTeam == nil || slices.Contains(slugs, e.RequestedTeam.Slug) {
+		if e.Event != "review_requested" && e.Event != "review_request_removed" {
 			continue
 		}
-		slugs = append(slugs, e.RequestedTeam.Slug)
+		r := requests.RequestEvent{Requester: e.ReviewRequester.Login, Reviewer: e.RequestedReviewer.Login, At: e.CreatedAt, Removed: e.Event == "review_request_removed"}
+		if e.RequestedTeam != nil {
+			r.Team = ref.Org + "/" + e.RequestedTeam.Slug
+		}
+		out = append(out, r)
 	}
-	return slugs, nil
+	return out, nil
 }
 
 // RequestTeamReview asks the "org/team" teams to review the pull request. Each

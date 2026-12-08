@@ -692,3 +692,61 @@ func TestGroupCountsTheTeamsItSearched(t *testing.T) {
 		t.Errorf("teams = %d, want 2", got)
 	}
 }
+
+func TestAskedSinceCountsOnlyARequestOfTheUserOrTheUsersTeamsBySomeoneElse(t *testing.T) {
+	since := time.Date(2026, 12, 8, 19, 10, 18, 0, time.UTC)
+	after := since.Add(time.Minute)
+	tests := []struct {
+		name  string
+		event RequestEvent
+		want  bool
+	}{
+		{"the author asks the team after", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: after}, true},
+		{"the author asks the user after", RequestEvent{Requester: "alice", Reviewer: "haacked", At: after}, true},
+		{"the slug in other letters", RequestEvent{Requester: "alice", Team: "posthog/Team-Feature-Flags", At: after}, true},
+		{"the user asks the team", RequestEvent{Requester: "Haacked", Team: "PostHog/team-feature-flags", At: after}, false},
+		{"a request at since", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: since}, false},
+		{"a request before since", RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: since.Add(-time.Minute)}, false},
+		{"another team", RequestEvent{Requester: "alice", Team: "PostHog/team-replay", At: after}, false},
+		{"the team in another org", RequestEvent{Requester: "alice", Team: "Elsewhere/team-feature-flags", At: after}, false},
+		{"another person", RequestEvent{Requester: "alice", Reviewer: "bob", At: after}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := AskedSince([]RequestEvent{tt.event}, "haacked", []string{"PostHog/team-feature-flags"}, since); got != tt.want {
+				t.Errorf("AskedSince = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A request someone took back asks nothing. A request made after the removal
+// asks again.
+func TestAskedSinceLeavesOutARequestSomeoneRemoved(t *testing.T) {
+	since := time.Date(2026, 12, 8, 19, 10, 18, 0, time.UTC)
+	at := func(minutes int) time.Time { return since.Add(time.Duration(minutes) * time.Minute) }
+	asksMe := RequestEvent{Requester: "alice", Reviewer: "haacked", At: at(1)}
+	asksTeam := RequestEvent{Requester: "alice", Team: "PostHog/team-feature-flags", At: at(1)}
+	tests := []struct {
+		name   string
+		events []RequestEvent
+		want   bool
+	}{
+		{"the user's request removed", []RequestEvent{asksMe, {Requester: "alice", Reviewer: "Haacked", At: at(2), Removed: true}}, false},
+		{"the team's request removed", []RequestEvent{asksTeam, {Requester: "alice", Team: "posthog/team-feature-flags", At: at(2), Removed: true}}, false},
+		{"the user removed it", []RequestEvent{asksMe, {Requester: "haacked", Reviewer: "haacked", At: at(2), Removed: true}}, false},
+		{"another person's request removed", []RequestEvent{asksMe, {Requester: "alice", Reviewer: "bob", At: at(2), Removed: true}}, true},
+		{"another team's request removed", []RequestEvent{asksTeam, {Requester: "alice", Team: "PostHog/team-replay", At: at(2), Removed: true}}, true},
+		{"the team's request removed while the user's stands", []RequestEvent{asksMe, asksTeam, {Requester: "alice", Team: "PostHog/team-feature-flags", At: at(2), Removed: true}}, true},
+		{"asked again after the removal", []RequestEvent{asksMe, {Requester: "alice", Reviewer: "haacked", At: at(2), Removed: true}, {Requester: "alice", Reviewer: "haacked", At: at(3)}}, true},
+		{"a removal before the request", []RequestEvent{{Requester: "alice", Reviewer: "haacked", At: at(-1), Removed: true}, asksMe}, true},
+		{"a removal alone", []RequestEvent{{Requester: "alice", Reviewer: "haacked", At: at(2), Removed: true}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := AskedSince(tt.events, "haacked", []string{"PostHog/team-feature-flags"}, since); got != tt.want {
+				t.Errorf("AskedSince = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

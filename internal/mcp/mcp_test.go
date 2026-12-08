@@ -42,7 +42,8 @@ type fakeGitHub struct {
 	reviewsErr error
 	prState    review.PRState
 	submits    []string
-	// requestedTeams answers RequestedTeams. handoffs records each team request
+	// requestedTeams names the teams RequestEvents reports as requested, by
+	// slug. handoffs records each team request
 	// and unassign as "teams <teams>" and "unassign <login>".
 	requestedTeams []string
 	handoffs       []string
@@ -95,8 +96,12 @@ func (f *fakeGitHub) ReviewComments(context.Context, pr.Ref, int64) ([]string, e
 	return nil, nil
 }
 
-func (f *fakeGitHub) RequestedTeams(context.Context, pr.Ref) ([]string, error) {
-	return f.requestedTeams, nil
+func (f *fakeGitHub) RequestEvents(_ context.Context, ref pr.Ref) ([]requests.RequestEvent, error) {
+	var events []requests.RequestEvent
+	for _, slug := range f.requestedTeams {
+		events = append(events, requests.RequestEvent{Requester: "someone", Team: ref.Org + "/" + slug})
+	}
+	return events, nil
 }
 
 func (f *fakeGitHub) RequestTeamReview(_ context.Context, _ pr.Ref, teams []string) error {

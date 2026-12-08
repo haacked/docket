@@ -253,9 +253,10 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 		return requests.Fetched{}, err
 	}
 	f := requests.Fetched{Login: me, Mine: mine}
-	check := caughtUpCheck{s: s, me: me, skip: refsOf(mine)}
+	teams := s.Config().Teams
+	check := caughtUpCheck{s: s, me: me, teams: teams, skip: refsOf(mine)}
 	starters := map[pr.Ref]string{}
-	for _, slug := range s.Config().Teams {
+	for _, slug := range teams {
 		team := requests.Team{Slug: slug}
 		prs, err := s.GH.ReviewRequests(ctx, "team-review-requested:"+slug+" -author:"+me)
 		if err != nil {
@@ -288,17 +289,20 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 
 // rereviewCandidates lists the open pull requests the user reviewed without
 // approving, that do not ask for the user's review, and whose head is not a
-// commit any real review of the user's was made on. Authors often push changes
-// and forget to ask again, so no request lists these.
+// commit any real review of the user's was made on. A team row the caught-up
+// check left out as unasked counts as one that does not ask. Authors often push
+// changes and forget to ask again, so no request lists these.
 //
 // It starts from the reviewed-by search the caught-up check shares. It skips a
 // draft, a pull request another search listed, and one the caught-up check
 // found caught up before it reads anything. It reads the reviews, then the head
 // only when the latest real review is a comment or a request for changes, then
-// the timeline only when the head moved. The first failed read ends the checks,
-// because the likely cause is a rate limit. The candidates found before it
-// stay, and a pull request it did not finish never shows, because its row
-// would claim that the head moved.
+// the timeline only when the head moved. It reuses the reviews and the head the
+// caught-up check already read. The first failed read ends the checks, because
+// the likely cause is a rate limit. The candidates found before it
+// stay. A pull request it did not finish does not show, because its row would
+// claim that the head moved, unless the caught-up check left it out as unasked
+// (uncounted).
 func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, f requests.Fetched) *requests.Rereview {
 	out := &requests.Rereview{}
 	reviewed, err := check.search(ctx)
@@ -314,9 +318,10 @@ func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, 
 		return p.IsDraft || slices.ContainsFunc(listed, p.Ref.Equal)
 	})
 	for i, p := range seeds {
-		c, ok, err := s.rereviewCandidate(ctx, check.me, p)
+		c, ok, err := check.candidate(ctx, p)
 		if err != nil {
 			out.Errs = []error{fmt.Errorf("could not check %d of the pull requests you reviewed: %w", len(seeds)-i, err)}
+			out.Candidates = append(out.Candidates, check.uncounted(seeds[i:])...)
 			break
 		}
 		if ok {
@@ -326,30 +331,46 @@ func (s *Service) rereviewCandidates(ctx context.Context, check *caughtUpCheck, 
 	return out
 }
 
-// rereviewCandidate reports whether p is a re-review candidate, with what
-// landed since the user's latest review when it is.
-func (s *Service) rereviewCandidate(ctx context.Context, me string, p requests.PR) (requests.Candidate, bool, error) {
-	reviews, err := s.GH.Reviews(ctx, p.Ref)
+// candidate reports whether p is a re-review candidate, with what landed since
+// the user's latest review when it is.
+func (c *caughtUpCheck) candidate(ctx context.Context, p requests.PR) (requests.Candidate, bool, error) {
+	reviews, err := c.reviews(ctx, p.Ref)
 	if err != nil {
 		return requests.Candidate{}, false, err
 	}
-	latest, ok := review.LatestReview(reviews, me)
+	latest, ok := review.LatestReview(reviews, c.me)
 	if !ok || !review.Revisitable(latest) {
 		return requests.Candidate{}, false, nil
 	}
-	info, err := s.GH.PR(ctx, p.Ref)
+	info, err := c.head(ctx, p.Ref)
 	if err != nil {
 		return requests.Candidate{}, false, err
 	}
 	// The pull request can merge or close after the search lists it as open.
-	if info.State.Closed() || review.CaughtUp(reviews, me, info.HeadRefOid) {
+	if info.State.Closed() || review.CaughtUp(reviews, c.me, info.HeadRefOid) {
 		return requests.Candidate{}, false, nil
 	}
-	timeline, err := s.GH.Timeline(ctx, p.Ref)
+	timeline, err := c.s.GH.Timeline(ctx, p.Ref)
 	if err != nil {
 		return requests.Candidate{}, false, err
 	}
 	return requests.Candidate{PR: p, Changes: requests.CountChanges(timeline, latest)}, true, nil
+}
+
+// uncounted lists the seeds the team check left out as unasked as candidates
+// with no count of what landed. No team lists them, so they would otherwise
+// show nowhere. The team check read their reviews and found that their head
+// moved, so it reads nothing.
+func (c *caughtUpCheck) uncounted(seeds []requests.PR) []requests.Candidate {
+	var out []requests.Candidate
+	for _, p := range seeds {
+		if !slices.ContainsFunc(c.unasked, p.Ref.Equal) || c.readHeads[cacheKey(p.Ref)].State.Closed() {
+			continue
+		}
+		latest, _ := review.LatestReview(c.readReviews[cacheKey(p.Ref)], c.me)
+		out = append(out, requests.Candidate{PR: p, Changes: requests.CountChanges(requests.Timeline{}, latest)})
+	}
+	return out
 }
 
 // fillStarters sets StartedBy on each bot's pull request that a person started,
@@ -387,27 +408,95 @@ func (s *Service) Assign(ctx context.Context, ref pr.Ref) error {
 	return s.GH.Assign(ctx, ref, me)
 }
 
-// caughtUpCheck leaves out of each team's search the pull requests the user has
-// reviewed at their current head. A team's request can outlast the user's
-// review or arrive after it, so the team search alone lists pull requests with
-// nothing new to review. requests.Group counts a pull request only under the
-// first search that returned it: the user's own, then each team in order. So a
-// pull request the user's own search returned is never checked, and one that
-// two teams' searches returned is checked once.
+// caughtUpCheck leaves out of each team's search the pull requests that ask
+// nothing new of the user. A team's request can outlast the user's review. docket
+// also asks the team again when it hands a blocking review back. A pull request
+// asks nothing new when the user reviewed its head. It also asks nothing new when
+// the user's latest review was a comment or a request for changes and nobody but
+// the user asked the user or the user's teams to review it after that review.
+// Such a pull request shows as a re-review candidate unless it is a draft. A
+// request that the author made while the user's draft was still pending is older
+// than the review's submission. It does not count, although the draft was on an
+// older commit.
+//
+// requests.Group counts a pull request only under the first search that
+// returned it: the user's own, then each team in order. So a pull request the
+// user's own search returned is never checked, and one that two teams' searches
+// returned is checked once.
 //
 // GitHub allows 30 searches a minute, so one reviewed-by search serves every
 // team and the re-review candidates. It runs when the first team has rows or
 // when Requests looks for candidates, and a failure of it stands for every later
 // use without searching again.
 type caughtUpCheck struct {
-	s         *Service
-	me        string
+	s  *Service
+	me string
+	// teams holds the teams the refresh searched for. The config watcher can
+	// replace the service's teams while the checks run.
+	teams     []string
 	searched  bool
 	reviewed  []requests.PR
 	searchErr error
 	skip      []pr.Ref
-	caught    []pr.Ref
+	// caught holds the pull requests the user reviewed at their head.
+	caught []pr.Ref
+	// unasked holds the pull requests whose head moved since the user's latest
+	// review and that nobody asked the user to review again.
+	unasked []pr.Ref
+	// readReviews and readHeads hold what the check read for each pull request,
+	// so a row it left out as unasked costs no second read as a candidate. Both
+	// are keyed by cacheKey, because two searches can spell one repository in
+	// different letter case.
+	readReviews map[pr.Ref][]review.GHReview
+	readHeads   map[pr.Ref]gh.PRInfo
 }
+
+// cacheKey gives every reference that Ref.Equal matches the same map key.
+func cacheKey(ref pr.Ref) pr.Ref {
+	return pr.Ref{Org: strings.ToLower(ref.Org), Repo: strings.ToLower(ref.Repo), Number: ref.Number}
+}
+
+func (c *caughtUpCheck) reviews(ctx context.Context, ref pr.Ref) ([]review.GHReview, error) {
+	if reviews, ok := c.readReviews[cacheKey(ref)]; ok {
+		return reviews, nil
+	}
+	reviews, err := c.s.GH.Reviews(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if c.readReviews == nil {
+		c.readReviews = map[pr.Ref][]review.GHReview{}
+	}
+	c.readReviews[cacheKey(ref)] = reviews
+	return reviews, nil
+}
+
+func (c *caughtUpCheck) head(ctx context.Context, ref pr.Ref) (gh.PRInfo, error) {
+	if info, ok := c.readHeads[cacheKey(ref)]; ok {
+		return info, nil
+	}
+	info, err := c.s.GH.PR(ctx, ref)
+	if err != nil {
+		return gh.PRInfo{}, err
+	}
+	if c.readHeads == nil {
+		c.readHeads = map[pr.Ref]gh.PRInfo{}
+	}
+	c.readHeads[cacheKey(ref)] = info
+	return info, nil
+}
+
+// standing is what a check found about the user and one pull request.
+type standing int
+
+const (
+	// owed is a pull request the user has not reviewed, or one someone asked
+	// the user or the user's teams to review again since the user's latest
+	// review.
+	owed standing = iota
+	caughtUp
+	unasked
+)
 
 // search runs the reviewed-by search the first time it is called and answers
 // every later call with that search's result.
@@ -420,9 +509,9 @@ func (c *caughtUpCheck) search(ctx context.Context) ([]requests.PR, error) {
 }
 
 // drop checks only the pull requests that are both in prs and in the reviewed-by
-// search, because each check costs up to two calls. A check that fails ends the
-// checks of this team's rows. The team then keeps every row that no check found
-// caught up.
+// search, because each check costs up to three calls. A check that fails ends
+// the checks of this team's rows. The team then keeps every row that no check
+// left out.
 func (c *caughtUpCheck) drop(ctx context.Context, prs []requests.PR) ([]requests.PR, error) {
 	if len(prs) == 0 {
 		return prs, nil
@@ -437,38 +526,59 @@ func (c *caughtUpCheck) drop(ctx context.Context, prs []requests.PR) ([]requests
 			continue
 		}
 		c.skip = append(c.skip, p.Ref)
-		caught, err := c.caughtUp(ctx, p.Ref)
+		st, err := c.standing(ctx, p.Ref)
 		if err != nil {
-			return c.withoutCaught(prs), err
+			return c.kept(prs), err
 		}
-		if caught {
+		switch st {
+		case caughtUp:
 			c.caught = append(c.caught, p.Ref)
+		case unasked:
+			c.unasked = append(c.unasked, p.Ref)
 		}
 	}
-	return c.withoutCaught(prs), nil
+	return c.kept(prs), nil
 }
 
-func (c *caughtUpCheck) withoutCaught(prs []requests.PR) []requests.PR {
+func (c *caughtUpCheck) kept(prs []requests.PR) []requests.PR {
 	return slices.DeleteFunc(slices.Clone(prs), func(p requests.PR) bool {
-		return slices.ContainsFunc(c.caught, p.Ref.Equal)
+		return slices.ContainsFunc(c.caught, p.Ref.Equal) || slices.ContainsFunc(c.unasked, p.Ref.Equal)
 	})
 }
 
-// caughtUp reads the reviews first, because a pull request with none of the
-// user's reviews to count needs no read of its head.
-func (c *caughtUpCheck) caughtUp(ctx context.Context, ref pr.Ref) (bool, error) {
-	reviews, err := c.s.GH.Reviews(ctx, ref)
+// standing reads the reviews first, because a pull request with none of the
+// user's reviews to count needs no read of its head. It reads the review
+// requests only when the head moved since the user's reviews.
+func (c *caughtUpCheck) standing(ctx context.Context, ref pr.Ref) (standing, error) {
+	reviews, err := c.reviews(ctx, ref)
 	if err != nil {
-		return false, err
+		return owed, err
 	}
 	if len(review.ReviewedCommits(reviews, c.me)) == 0 {
-		return false, nil
+		return owed, nil
 	}
-	info, err := c.s.GH.PR(ctx, ref)
+	info, err := c.head(ctx, ref)
 	if err != nil {
-		return false, err
+		return owed, err
 	}
-	return review.CaughtUp(reviews, c.me, info.HeadRefOid), nil
+	if review.CaughtUp(reviews, c.me, info.HeadRefOid) {
+		return caughtUp, nil
+	}
+	// Only a revisitable review leaves the row a re-review candidate. Hiding the
+	// row after an approval or a dismissal would show it nowhere. A repository
+	// that dismisses approvals on a push needs the user's review again.
+	latest, ok := review.LatestReview(reviews, c.me)
+	if !ok || !review.Revisitable(latest) {
+		return owed, nil
+	}
+	events, err := c.s.GH.RequestEvents(ctx, ref)
+	if err != nil {
+		return owed, err
+	}
+	if requests.AskedSince(events, c.me, c.teams, *latest.SubmittedAt) {
+		return owed, nil
+	}
+	return unasked, nil
 }
 
 func refsOf(prs []requests.PR) []pr.Ref {
