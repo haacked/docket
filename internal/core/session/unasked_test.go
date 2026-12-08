@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -365,19 +366,20 @@ func TestAFailedCandidateReadKeepsTheUnaskedTeamRow(t *testing.T) {
 
 // A check that fails leaves the first team the rows it did not reach. A later
 // team that lists one of them can still finish its check, and the first team
-// then no longer lists it, because requests.Group counts a pull request under
-// the first list that has it.
+// then no longer lists it as an ordinary row. A row the later team found
+// unasked shows under the first team, because requests.Group counts a pull
+// request under the first search that returned it.
 func TestARowALaterTeamChecksLeavesTheTeamWhoseCheckFailed(t *testing.T) {
 	tests := []struct {
 		name    string
 		setup   func(fake *fakeGH, ref pr.Ref)
-		unasked int
+		unasked bool
 	}{
-		{"found unasked", func(fake *fakeGH, ref pr.Ref) { changedSince(fake, ref) }, 1},
+		{"found unasked", func(fake *fakeGH, ref pr.Ref) { changedSince(fake, ref) }, true},
 		{"found caught up", func(fake *fakeGH, ref pr.Ref) {
 			fake.reviewsFor[ref] = []review.GHReview{reviewOf(review.StateCommented, "head", 24)}
 			fake.infoFor[ref] = gh.PRInfo{HeadRefName: "branch", HeadRefOid: "head"}
-		}, 0},
+		}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -402,18 +404,27 @@ func TestARowALaterTeamChecksLeavesTheTeamWhoseCheckFailed(t *testing.T) {
 			if len(f.Teams[1].PRs) != 0 {
 				t.Errorf("team-b rows = %+v, want none", f.Teams[1].PRs)
 			}
-			if got := unaskedRefs(f); len(got) != tt.unasked {
-				t.Errorf("unasked = %v, want %d rows", got, tt.unasked)
+			var wantUnasked []string
+			if tt.unasked {
+				wantUnasked = []string{later.Ref.String()}
 			}
-			if tt.unasked == 1 {
-				list := requests.Group(f, nil)
-				for _, s := range list.Sections {
-					for _, r := range s.Rows {
-						if r.Ref.Equal(later.Ref) && s.Kind != requests.NotRequested {
-							t.Errorf("#2 is in section %d, want NotRequested", s.Kind)
-						}
+			if got := unaskedRefs(f); !slices.Equal(got, wantUnasked) {
+				t.Errorf("unasked = %v, want %v", got, wantUnasked)
+			}
+			var found []string
+			for _, s := range requests.Group(f, nil).Sections {
+				for _, r := range s.Rows {
+					if r.Ref.Equal(later.Ref) {
+						found = append(found, fmt.Sprintf("section %d under %s", s.Kind, r.Team))
 					}
 				}
+			}
+			var want []string
+			if tt.unasked {
+				want = []string{fmt.Sprintf("section %d under PostHog/team-a", requests.NotRequested)}
+			}
+			if !slices.Equal(found, want) {
+				t.Errorf("#2 shows as %v, want %v", found, want)
 			}
 		})
 	}

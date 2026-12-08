@@ -256,9 +256,12 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 	teams := s.Config().Teams
 	check := caughtUpCheck{s: s, me: me, teams: teams, skip: refsOf(mine)}
 	starters := map[pr.Ref]string{}
+	// listed holds what each team's search returned, in the order of f.Teams.
+	var listed [][]pr.Ref
 	for _, slug := range teams {
 		team := requests.Team{Slug: slug}
 		prs, err := s.GH.ReviewRequests(ctx, "team-review-requested:"+slug+" -author:"+me)
+		listed = append(listed, refsOf(prs))
 		if err != nil {
 			team.Errs = []error{err}
 			f.Teams = append(f.Teams, team)
@@ -291,9 +294,17 @@ func (s *Service) Requests(ctx context.Context, rereview bool) (requests.Fetched
 		f.Teams = append(f.Teams, team)
 	}
 	// A team whose check failed keeps the rows that check did not reach. A later
-	// team's check can still find one of them caught up or unasked.
+	// team's check can still find one of them caught up or unasked. An unasked
+	// one moves to the first team whose search returned it, because
+	// requests.Group counts a pull request under that team.
 	for i := range f.Teams {
 		f.Teams[i].PRs = check.kept(f.Teams[i].PRs)
+		unasked := f.Teams[i].Unasked
+		f.Teams[i].Unasked = nil
+		for _, c := range unasked {
+			first := slices.IndexFunc(listed, func(refs []pr.Ref) bool { return slices.ContainsFunc(refs, c.Ref.Equal) })
+			f.Teams[first].Unasked = append(f.Teams[first].Unasked, c)
+		}
 	}
 	if rereview {
 		f.Rereview = s.rereviewCandidates(ctx, &check, f)
