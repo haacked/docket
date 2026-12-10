@@ -95,7 +95,7 @@ const startDescription = `Starts a review-code review of a pull request in a bac
 
 When the pull request already has review notes or a review of yours, this refuses and says what it found. Ask the user whether to append (review what changed since) or overwrite (review the whole pull request again), then call it again with existing set to the answer.
 
-claude runs a background session only in a directory someone has trusted, and it asks whether to trust a directory only in a terminal. When it refuses, the error names the directory and the command the user runs there once to accept the trust prompt, then start_review starts the same review again. Tell the user to run that command rather than a plain claude, which would run the hooks in the pull request's own settings. Each pull request docket clones gets a directory of its own, so this can happen once for each of them.
+claude runs a background session only in a directory someone has trusted, and it asks whether to trust a directory only in a terminal. docket marks the review's directory as trusted before it starts the session, so claude refuses only when docket could not write claude's config. When it refuses, the error names the directory and the command the user runs there once to accept the trust prompt, then start_review starts the same review again. Tell the user to run that command rather than a plain claude, which would run the hooks in the pull request's own settings. Each pull request docket clones gets a directory of its own, so this can happen once for each of them.
 
 A pull request docket already has open is refused. The error says how the user clears it.`
 

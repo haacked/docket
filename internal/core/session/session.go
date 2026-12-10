@@ -931,6 +931,7 @@ func (s *Service) launch(ctx context.Context, rec review.Record, resume bool) (r
 	rec.StartedAt = s.now()
 	rec.State = review.StateReviewing
 	rec.Err = ""
+	_ = s.grantTrust(rec)
 	if resume {
 		// A stale snapshot is worse than a refused resume. Keeping the old list
 		// would leave out a review submitted since the last session. Detection
@@ -1044,6 +1045,7 @@ func (s *Service) AskSpec(rec review.Record) (review.Record, exec.CommandSpec, e
 	}
 	rec.AskStartedAt = s.now()
 	rec.Err = ""
+	_ = s.grantTrust(rec)
 	return rec, spec, s.append(rec)
 }
 
