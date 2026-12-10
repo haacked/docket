@@ -212,9 +212,9 @@ func TestARefusalForTrustSaysWhyDocketCouldNotTrust(t *testing.T) {
 	_, err := refusedLaunch(t, svc, untrustedStderr)
 
 	if !errors.Is(err, ErrUntrusted) {
-		t.Errorf("err = %v, want ErrUntrusted so the trust prompt still takes over", err)
+		t.Fatalf("err = %v, want ErrUntrusted so the trust prompt still takes over", err)
 	}
-	if err == nil || !strings.Contains(err.Error(), "could not trust") {
+	if !strings.Contains(err.Error(), "could not trust") {
 		t.Errorf("err = %v, want it to say docket could not trust the clone", err)
 	}
 }

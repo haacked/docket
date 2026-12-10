@@ -2,7 +2,6 @@ package claudetrust
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,11 +340,12 @@ func TestGrantKeepsASaveThatLandsMidWrite(t *testing.T) {
 
 func TestGrantGivesUpWhenEverySaveChangesTheFile(t *testing.T) {
 	file := writeConfig(t, `{"numStartups":1}`)
+	const save = `{"numStartups":2}`
 	saves := 0
 	beforeRename = func() {
 		saves++
 		later := time.Now().Add(time.Duration(saves) * time.Second)
-		if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"numStartups":%d}`, 100+saves)), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(save), 0o600); err != nil {
 			t.Error(err)
 		}
 		os.Chtimes(file, later, later)
@@ -359,8 +359,7 @@ func TestGrantGivesUpWhenEverySaveChangesTheFile(t *testing.T) {
 	if saves != attempts {
 		t.Errorf("Grant tried %d times, want %d", saves, attempts)
 	}
-	last := fmt.Sprintf(`{"numStartups":%d}`, 100+attempts)
-	if got := read(t, file); got != last {
+	if got := read(t, file); got != save {
 		t.Errorf("Grant replaced claude's last save:\n%s", got)
 	}
 }
