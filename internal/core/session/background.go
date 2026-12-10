@@ -39,10 +39,14 @@ func (s *Service) StartBackground(ctx context.Context, rec review.Record) (revie
 		return rec, err
 	}
 
+	trustErr := s.grantTrust(rec)
 	res, err := s.Runner.Run(ctx, bg.StartBackground(rec, s.enginePaths(rec.ClaudeConfigDir)))
 	if err != nil {
 		if bg.Untrusted(res) {
 			err = fmt.Errorf("%s %w %s yet", rec.Engine, ErrUntrusted, rec.Dir)
+			if trustErr != nil {
+				err = fmt.Errorf("%w (%v)", err, trustErr)
+			}
 		}
 		// No session ran, so the record leaves StateReviewing. The poll and a
 		// refresh then leave the record and the reason alone.
