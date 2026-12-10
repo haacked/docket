@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/haacked/docket/internal/core/config"
+	"github.com/haacked/docket/internal/core/exec"
 	"github.com/haacked/docket/internal/core/review"
 )
 
@@ -57,42 +59,86 @@ func untouched(t *testing.T, file string) {
 	}
 }
 
-func TestABackgroundReviewTrustsItsClone(t *testing.T) {
+// beforeRun runs a function before each command, so a test can read what
+// claude would find when the command starts.
+type beforeRun struct {
+	exec.Runner
+	before func(exec.CommandSpec)
+}
+
+func (r beforeRun) Run(ctx context.Context, spec exec.CommandSpec) (exec.Result, error) {
+	r.before(spec)
+	return r.Runner.Run(ctx, spec)
+}
+
+// claude refuses a background launch in a directory nobody has trusted, so the
+// entry has to be there when the command starts.
+func TestABackgroundReviewTrustsItsCloneBeforeItLaunches(t *testing.T) {
 	ghc := &fakeGH{login: "haacked", info: prInfo()}
 	svc, _ := newService(t, ghc, newFakeGit())
 	file := defaultClaudeConfig(t, svc)
-
-	rec := startedBackground(t, svc, bgRunner(unlisted.String()))
-
+	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
 	if rec.Dir != svc.Paths.CloneDir(unlisted.Org, unlisted.Repo, unlisted.Number) {
 		t.Fatalf("dir = %q, want the tier-2 clone", rec.Dir)
 	}
-	if !trustedIn(t, file, rec.Dir) {
-		t.Errorf("claude does not trust %s", rec.Dir)
+	launches := 0
+	svc.Runner = beforeRun{Runner: bgRunner(unlisted.String()), before: func(spec exec.CommandSpec) {
+		if !strings.Contains(spec.String(), "--bg") {
+			return
+		}
+		launches++
+		if !trustedIn(t, file, rec.Dir) {
+			t.Errorf("claude does not trust %s when the launch starts", rec.Dir)
+		}
+	}}
+
+	if _, err := svc.StartBackground(context.Background(), rec); err != nil {
+		t.Fatalf("StartBackground: %v", err)
+	}
+
+	if launches != 1 {
+		t.Errorf("launches = %d, want 1", launches)
 	}
 }
 
-// A record runs under the account the rotation picked. claude keeps each
-// account's trust in that account's own config.
+// A record keeps the account it was created under. claude keeps each account's
+// trust in that account's own config, so a later change to the configured
+// account must not move the write.
 func TestTrustGoesToTheRecordsAccount(t *testing.T) {
 	ghc := &fakeGH{login: "haacked", info: prInfo()}
 	svc, _ := newService(t, ghc, newFakeGit())
 	defaultFile := defaultClaudeConfig(t, svc)
-	named := t.TempDir()
-	svc.Cfg.ClaudeConfigDir = named
-	namedFile := filepath.Join(named, ".claude.json")
-	if err := os.WriteFile(namedFile, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
+	configFor := func(dir string) string {
+		file := filepath.Join(dir, ".claude.json")
+		if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
 	}
-
-	rec := startedBackground(t, svc, bgRunner(unlisted.String()))
-
+	named, later := t.TempDir(), t.TempDir()
+	namedFile, laterFile := configFor(named), configFor(later)
+	svc.Cfg.ClaudeConfigDir = named
+	svc.Runner = bgRunner(unlisted.String())
+	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
 	if rec.ClaudeConfigDir != named {
 		t.Fatalf("account = %q, want %q", rec.ClaudeConfigDir, named)
 	}
+	svc.Cfg.ClaudeConfigDir = later
+
+	if _, err := svc.StartBackground(context.Background(), rec); err != nil {
+		t.Fatalf("StartBackground: %v", err)
+	}
+
 	if !trustedIn(t, namedFile, rec.Dir) {
 		t.Errorf("the record's account does not trust %s", rec.Dir)
 	}
+	untouched(t, laterFile)
 	untouched(t, defaultFile)
 }
 
@@ -158,6 +204,104 @@ func TestTrustLeavesADirectoryDocketDidNotMake(t *testing.T) {
 				t.Fatalf("LaunchSpec: %v", err)
 			}
 			untouched(t, file)
+		})
+	}
+}
+
+// A link at the clone's path leads to a directory docket did not make, and
+// trusting the path would trust that directory for good.
+func TestTrustLeavesACloneThatIsALinkElsewhere(t *testing.T) {
+	for name, link := range map[string]func(rec review.Record) string{
+		"the clone":        func(rec review.Record) string { return rec.Dir },
+		"the repository":   func(rec review.Record) string { return filepath.Dir(rec.Dir) },
+		"the organization": func(rec review.Record) string { return filepath.Dir(filepath.Dir(rec.Dir)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ghc := &fakeGH{login: "haacked", info: prInfo()}
+			svc, _ := newService(t, ghc, newFakeGit())
+			file := defaultClaudeConfig(t, svc)
+			rec := prepareWith(t, svc, unlisted, "claude", review.IntentReview)
+			at := link(rec)
+			rest, err := filepath.Rel(at, rec.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(elsewhere, rest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, at); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := svc.grantTrust(rec); err != nil {
+				t.Fatalf("grantTrust: %v", err)
+			}
+
+			untouched(t, file)
+		})
+	}
+}
+
+// The index can name an org or a repo that is not one, and ".." would take the
+// clone's expected path out of the clones directory.
+func TestTrustLeavesARecordWhoseRefIsNotOne(t *testing.T) {
+	ghc := &fakeGH{login: "haacked", info: prInfo()}
+	svc, _ := newService(t, ghc, newFakeGit())
+	file := defaultClaudeConfig(t, svc)
+	rec := prepareWith(t, svc, unlisted, "claude", review.IntentReview)
+	rec.Ref.Org, rec.Ref.Repo = "..", ".."
+	rec.Dir = svc.Paths.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
+	if err := os.MkdirAll(rec.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.grantTrust(rec); err != nil {
+		t.Fatalf("grantTrust: %v", err)
+	}
+
+	untouched(t, file)
+}
+
+// DOCKET_HOME can reach one directory under two spellings, and the index keeps
+// the spelling a record was created under.
+func TestTrustFollowsAnotherSpellingOfDocketsHome(t *testing.T) {
+	ghc := &fakeGH{login: "haacked", info: prInfo()}
+	svc, _ := newService(t, ghc, newFakeGit())
+	file := defaultClaudeConfig(t, svc)
+	alias := filepath.Join(t.TempDir(), "docket")
+	if err := os.Symlink(svc.Paths.Home, alias); err != nil {
+		t.Fatal(err)
+	}
+	other, err := config.NewPaths(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rec := range map[string]review.Record{
+		"a clone":               prepareWith(t, svc, unlisted, "claude", review.IntentReview),
+		"the scratch directory": prepareWith(t, svc, listed, "claude", review.IntentReview),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec.Dir == svc.Paths.Scratch {
+				rec.Dir = other.Scratch
+			} else {
+				rec.Dir = other.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
+			}
+			if err := os.MkdirAll(rec.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := svc.grantTrust(rec); err != nil {
+				t.Fatalf("grantTrust: %v", err)
+			}
+
+			if !trustedIn(t, file, rec.Dir) {
+				t.Errorf("claude does not trust %s", rec.Dir)
+			}
 		})
 	}
 }

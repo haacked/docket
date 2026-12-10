@@ -246,7 +246,9 @@ func TestGrantKeepsASymlinkedConfigFile(t *testing.T) {
 	}
 }
 
-func TestGrantKeepsTheFileMode(t *testing.T) {
+// Mode bits cannot carry the group or an ACL that gave them their meaning, so
+// a copied mode can let in a reader the old file kept out.
+func TestGrantLeavesTheFileToItsOwner(t *testing.T) {
 	file := writeConfig(t, `{}`)
 	if err := os.Chmod(file, 0o640); err != nil {
 		t.Fatal(err)
@@ -259,8 +261,50 @@ func TestGrantKeepsTheFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o640 {
-		t.Errorf("mode = %v, want 0640", info.Mode().Perm())
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+// Go's decoder reads an unpaired surrogate in a member name as U+FFFD, so a
+// name written back from the decoded string would become another name.
+func TestGrantKeepsMemberNamesAsWritten(t *testing.T) {
+	file := writeConfig(t, `{"\ud800": 1, "\ufffd": 2, "caf\u00e9": 3, "projects": {"\ud800": {}, "/a\u0062c": {"\ud800": 4}}}`)
+	dir := reviewDir(t)
+
+	if err := Grant(file, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	got := read(t, file)
+	for _, want := range []string{`"\ud800": 1`, `"\ufffd": 2`, `"caf\u00e9": 3`, `"\ud800": {}`, `"/a\u0062c": {`, `"\ud800": 4`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the file lost %s:\n%s", want, got)
+		}
+	}
+	if !trusted(t, file, dir) {
+		t.Error("the directory is not trusted")
+	}
+}
+
+// An entry claude wrote with an escape in its name is still the directory's
+// entry, and Grant sets the key there.
+func TestGrantFindsAnEntryWhoseNameIsEscaped(t *testing.T) {
+	dir := reviewDir(t)
+	name, err := json.Marshal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.Replace(string(name), "/", `\u002f`, 1)
+	file := writeConfig(t, `{"projects": {`+escaped+`: {"allowedTools": []}}}`)
+
+	if err := Grant(file, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	got := read(t, file)
+	if strings.Count(got, "allowedTools") != 1 || strings.Count(got, trustKey) != 1 || !strings.Contains(got, escaped) {
+		t.Errorf("Grant did not set the key on the existing entry:\n%s", got)
 	}
 }
 

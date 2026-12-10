@@ -46,7 +46,9 @@ const attempts = 5
 // when dir is already trusted, and nothing when file does not exist, because
 // claude has never run under that account and will ask the user to sign in
 // first. A symlinked file stays a symlink, because the rename replaces its
-// target.
+// target. The file it writes is readable by its owner alone, as claude's own
+// saves leave it, because mode bits cannot carry the group or an ACL that gave
+// the old mode its meaning.
 //
 // The key is dir as claude resolves it. claude keys trust on the directory's
 // real path, with every symlink followed and each name in the case the
@@ -111,10 +113,13 @@ func grantOnce(file, key string) error {
 }
 
 // replace writes data through a temporary file and a rename, so a reader never
-// sees half a file. It renames only when the file is still the one Grant read,
-// because claude does not wait for the lock forever and may have saved anyway.
-// claude saves through a rename, so a save gives the file a new inode even when
-// its size and mtime stay the same.
+// sees half a file. It renames only when its last look finds the file Grant
+// read, because claude does not wait for the lock forever and may have saved
+// anyway. claude saves through a rename, so a save gives the file a new inode
+// even when its size and mtime stay the same.
+//
+// No rename can depend on what it replaces. A save that lands between that
+// last look and the rename is therefore lost, so nothing runs between the two.
 func replace(file string, data []byte, before os.FileInfo) error {
 	f, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".docket.*")
 	if err != nil {
@@ -124,9 +129,6 @@ func replace(file string, data []byte, before os.FileInfo) error {
 	defer os.Remove(tmp)
 
 	_, err = f.Write(data)
-	if err == nil {
-		err = f.Chmod(before.Mode().Perm())
-	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -175,7 +177,7 @@ func lock(file string) (func(), error) {
 
 // trust sets projects[key].hasTrustDialogAccepted to true in the JSON object
 // data. It returns nil when the key was already true. Every other member keeps
-// its place and its value.
+// its place, its value, and its name as the file spells it.
 func trust(data []byte, key string) ([]byte, error) {
 	root, err := decodeObject(data)
 	if err != nil {
@@ -204,8 +206,12 @@ func trust(data []byte, key string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// member keeps name, the quoted name as the file spells it, beside the decoded
+// key. Go's decoder reads an unpaired surrogate as U+FFFD, so a name encoded
+// again from key could collide with another member's name.
 type member struct {
 	key   string
+	name  json.RawMessage
 	value json.RawMessage
 }
 
@@ -224,15 +230,17 @@ func decodeObject(data []byte) (object, error) {
 	}
 	var obj object
 	for dec.More() {
+		start := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
 			return nil, err
 		}
+		name := bytes.TrimLeft(data[start:dec.InputOffset()], ", \t\r\n")
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
-		obj = append(obj, member{key: tok.(string), value: value})
+		obj = append(obj, member{key: tok.(string), name: name, value: value})
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err
@@ -277,7 +285,7 @@ func (o object) object(key string) (object, int, error) {
 // setAt replaces the member at i, or appends one when i is -1.
 func (o object) setAt(i int, key string, value json.RawMessage) object {
 	if i < 0 {
-		return append(o, member{key: key, value: value})
+		return append(o, member{key: key, name: encodeKey(key), value: value})
 	}
 	o[i].value = value
 	return o
@@ -290,7 +298,7 @@ func (o object) encode() json.RawMessage {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.Write(encodeKey(m.key))
+		b.Write(m.name)
 		b.WriteByte(':')
 		b.Write(m.value)
 	}
