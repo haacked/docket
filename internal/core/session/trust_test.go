@@ -11,6 +11,7 @@ import (
 
 	"github.com/haacked/docket/internal/core/config"
 	"github.com/haacked/docket/internal/core/exec"
+	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/review"
 )
 
@@ -269,40 +270,84 @@ func TestTrustLeavesARecordWhoseRefIsNotOne(t *testing.T) {
 // DOCKET_HOME can reach one directory under two spellings, and the index keeps
 // the spelling a record was created under.
 func TestTrustFollowsAnotherSpellingOfDocketsHome(t *testing.T) {
+	for name, respell := range map[string]func(t *testing.T, home string) string{
+		"a link": func(t *testing.T, home string) string {
+			alias := filepath.Join(t.TempDir(), "docket")
+			if err := os.Symlink(home, alias); err != nil {
+				t.Fatal(err)
+			}
+			return alias
+		},
+		"another case": func(t *testing.T, home string) string {
+			alias := strings.ToLower(home)
+			if alias == home {
+				alias = strings.ToUpper(home)
+			}
+			if _, err := os.Stat(alias); err != nil {
+				t.Skip("this filesystem is case-sensitive")
+			}
+			return alias
+		},
+	} {
+		for _, ref := range []pr.Ref{unlisted, listed} {
+			t.Run(name+" "+ref.String(), func(t *testing.T) {
+				ghc := &fakeGH{login: "haacked", info: prInfo()}
+				svc, _ := newService(t, ghc, newFakeGit())
+				file := defaultClaudeConfig(t, svc)
+				rec := prepareWith(t, svc, ref, "claude", review.IntentReview)
+				made := rec.Dir
+				if err := os.MkdirAll(made, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				other, err := config.NewPaths(respell(t, svc.Paths.Home))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if made == svc.Paths.Scratch {
+					rec.Dir = other.Scratch
+				} else {
+					rec.Dir = other.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
+				}
+
+				if err := svc.grantTrust(rec); err != nil {
+					t.Fatalf("grantTrust: %v", err)
+				}
+
+				if !trustedIn(t, file, made) {
+					t.Errorf("claude does not trust %s", made)
+				}
+			})
+		}
+	}
+}
+
+// The index can spell a record's directory through a link and "..". Cleaning
+// that spelling names another directory than the one the session runs in.
+func TestTrustGoesToTheDirectoryTheSessionRunsIn(t *testing.T) {
 	ghc := &fakeGH{login: "haacked", info: prInfo()}
 	svc, _ := newService(t, ghc, newFakeGit())
 	file := defaultClaudeConfig(t, svc)
-	alias := filepath.Join(t.TempDir(), "docket")
-	if err := os.Symlink(svc.Paths.Home, alias); err != nil {
+	rec := prepareWith(t, svc, unlisted, "claude", review.IntentReview)
+	made := rec.Dir
+	inside := filepath.Join(made, "sub")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	other, err := config.NewPaths(alias)
-	if err != nil {
+	elsewhere := t.TempDir()
+	if err := os.Symlink(inside, filepath.Join(elsewhere, "link")); err != nil {
 		t.Fatal(err)
 	}
+	rec.Dir = elsewhere + "/link/.."
 
-	for name, rec := range map[string]review.Record{
-		"a clone":               prepareWith(t, svc, unlisted, "claude", review.IntentReview),
-		"the scratch directory": prepareWith(t, svc, listed, "claude", review.IntentReview),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if rec.Dir == svc.Paths.Scratch {
-				rec.Dir = other.Scratch
-			} else {
-				rec.Dir = other.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
-			}
-			if err := os.MkdirAll(rec.Dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
+	if err := svc.grantTrust(rec); err != nil {
+		t.Fatalf("grantTrust: %v", err)
+	}
 
-			if err := svc.grantTrust(rec); err != nil {
-				t.Fatalf("grantTrust: %v", err)
-			}
-
-			if !trustedIn(t, file, rec.Dir) {
-				t.Errorf("claude does not trust %s", rec.Dir)
-			}
-		})
+	if trustedIn(t, file, elsewhere) {
+		t.Errorf("claude trusts %s, which docket did not make", elsewhere)
+	}
+	if !trustedIn(t, file, made) {
+		t.Errorf("claude does not trust %s", made)
 	}
 }
 

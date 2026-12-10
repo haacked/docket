@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/haacked/docket/internal/core/claudetrust"
 	"github.com/haacked/docket/internal/core/config"
@@ -23,34 +24,61 @@ import (
 // background session for trust, as it would without docket. Only that refusal
 // reports the error, because claude's own prompt covers a terminal session.
 func (s *Service) grantTrust(rec review.Record) error {
-	if !config.UsesClaudeAccount(rec.Engine) || !s.madeDir(rec) {
+	if !config.UsesClaudeAccount(rec.Engine) {
+		return nil
+	}
+	dir := s.madeDir(rec)
+	if dir == "" {
 		return nil
 	}
 	file := s.Config().ClaudeLoginFile(rec.ClaudeConfigDir)
 	if file == "" {
 		return nil
 	}
-	if err := claudetrust.Grant(file, rec.Dir); err != nil {
+	if err := claudetrust.Grant(file, dir); err != nil {
 		return fmt.Errorf("could not trust %s for claude: %w", rec.Dir, err)
 	}
 	return nil
 }
 
-// madeDir reports whether rec runs in a directory docket made for it. It
-// compares real paths, because the index keeps the spelling of docket's home
-// that a record was created under. A link at or above the clone's path, below
-// the clones directory, leads to a directory docket did not make, so it does
-// not count. The index can also name an org or a repo such as "..", which would
-// put the expected path outside the clones directory.
-func (s *Service) madeDir(rec review.Record) bool {
+// madeDir is the directory docket made that rec runs in, as a real path, or ""
+// when rec runs anywhere else. The caller trusts the path it returns and not
+// rec.Dir, because cleaning a spelling that holds a link and ".." names
+// another directory than the one the link leads to.
+//
+// It compares directories and not spellings, because the index keeps the
+// spelling of docket's home that a record was created under, and a
+// case-insensitive filesystem reaches one directory under several. A link at or
+// above the clone's path, below the clones directory, leads to a directory
+// docket did not make, so it does not count. The index can also name an org or
+// a repo such as "..", which would put the expected path outside the clones
+// directory.
+func (s *Service) madeDir(rec review.Record) string {
 	if rec.Dir == "" {
-		return false
+		return ""
 	}
-	dir := engine.RealPath(rec.Dir)
-	if dir == engine.RealPath(s.Paths.Scratch) {
-		return true
+	if scratch := engine.RealPath(s.Paths.Scratch); sameDir(rec.Dir, scratch) {
+		return scratch
+	}
+	if !rec.Ref.Valid() {
+		return ""
 	}
 	paths := s.Paths
 	paths.Clones = engine.RealPath(paths.Clones)
-	return rec.Ref.Valid() && dir == paths.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
+	clone := paths.CloneDir(rec.Ref.Org, rec.Ref.Repo, rec.Ref.Number)
+	// RealPath keeps a name that is not a link as given, so a path it changes
+	// holds a link below the clones directory.
+	if engine.RealPath(clone) != clone || !sameDir(rec.Dir, clone) {
+		return ""
+	}
+	return clone
+}
+
+func sameDir(a, b string) bool {
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
 }

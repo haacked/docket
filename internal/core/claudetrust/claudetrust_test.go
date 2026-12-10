@@ -303,7 +303,17 @@ func TestGrantFindsAnEntryWhoseNameIsEscaped(t *testing.T) {
 	}
 
 	got := read(t, file)
-	if strings.Count(got, "allowedTools") != 1 || strings.Count(got, trustKey) != 1 || !strings.Contains(got, escaped) {
+	var cfg struct {
+		Projects map[string]map[string]json.RawMessage `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(got), &cfg); err != nil {
+		t.Fatalf("%s no longer parses: %v", file, err)
+	}
+	entry := cfg.Projects[dir]
+	if string(entry[trustKey]) != "true" || entry["allowedTools"] == nil {
+		t.Errorf("the entry claude reads does not hold both the key and allowedTools:\n%s", got)
+	}
+	if strings.Count(got, `"projects"`) != 1 || strings.Count(got, "allowedTools") != 1 || strings.Count(got, trustKey) != 1 || !strings.Contains(got, escaped) {
 		t.Errorf("Grant did not set the key on the existing entry:\n%s", got)
 	}
 }
