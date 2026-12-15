@@ -18,6 +18,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/haacked/docket/internal/core/engine"
+	"github.com/haacked/docket/internal/core/exec"
 	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/review"
 	"github.com/haacked/docket/internal/core/session"
@@ -310,7 +311,7 @@ func (s *server) trustAdvice(rec review.Record) string {
 	if err != nil {
 		return "Have the user " + row
 	}
-	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", strings.Join(append([]string{spec.Path}, spec.Args...), " "), row)
+	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", exec.CommandSpec{Path: spec.Path, Args: spec.Args}, row)
 }
 
 // askExisting refuses a start that has to choose what to do with the review that

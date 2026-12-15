@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestResumeReopensTheStoredSession(t *testing.T) {
 	if !ok {
 		t.Fatal("Resume refused a record with a session id")
 	}
-	if want := "[/tmp/clone] env -u CLAUDE_CONFIG_DIR claude --resume 1ce5f0ad-0000-4000-8000-000000000001 --setting-sources user"; spec.String() != want {
+	if want := "[/tmp/clone] env -u CLAUDE_CONFIG_DIR claude --resume 1ce5f0ad-0000-4000-8000-000000000001 --setting-sources user --settings '{\"remoteControlAtStartup\":false}'"; spec.String() != want {
 		t.Errorf("got  %s\nwant %s", spec, want)
 	}
 }
@@ -79,6 +80,35 @@ func TestEverySessionLoadsOnlyTheUsersSettings(t *testing.T) {
 		i := slices.Index(spec.Args, "--setting-sources")
 		if i < 0 || i+1 >= len(spec.Args) || spec.Args[i+1] != "user" {
 			t.Errorf("%s command %s loads the working directory's settings", name, spec)
+		}
+	}
+}
+
+// The user's settings may start Remote Control in every session. A review
+// session needs none, and its bridge warns on the terminal about a clone that
+// has no origin/HEAD.
+func TestEverySessionTurnsOffRemoteControl(t *testing.T) {
+	rec := record()
+	resume, _ := Claude{}.Resume(rec, Paths{})
+	for name, spec := range map[string]exec.CommandSpec{
+		"start":      Claude{}.Start(rec, Paths{}),
+		"ask":        Claude{}.Ask(rec, Paths{}),
+		"resume":     resume,
+		"background": Claude{}.StartBackground(rec, Paths{}),
+		"trust":      Claude{}.TrustSpec(rec.Dir, Paths{}),
+	} {
+		i := slices.Index(spec.Args, "--settings")
+		if i < 0 || i+1 >= len(spec.Args) {
+			t.Errorf("%s command %s passes no settings", name, spec)
+			continue
+		}
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(spec.Args[i+1]), &settings); err != nil {
+			t.Errorf("%s command %s passes settings that are not JSON: %v", name, spec, err)
+			continue
+		}
+		if on, ok := settings["remoteControlAtStartup"].(bool); !ok || on {
+			t.Errorf("%s command %s leaves Remote Control to the user's settings", name, spec)
 		}
 	}
 }

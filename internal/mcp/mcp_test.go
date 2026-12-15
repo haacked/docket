@@ -465,7 +465,7 @@ func TestStartReviewExplainsAnUntrustedDirectoryAndStartsItAgainAfterwards(t *te
 	if len(records) != 1 || records[0].State != review.StateNotStarted {
 		t.Fatalf("records = %+v, want one that did not start", records)
 	}
-	refused(t, res, records[0].Dir, "accept its trust prompt", "claude --setting-sources user /exit", "enter on the review's row")
+	refused(t, res, records[0].Dir, "accept its trust prompt", `claude --setting-sources user --settings '{"remoteControlAtStartup":false}' /exit`, "enter on the review's row")
 	omits(t, res, "press x")
 
 	delete(f.runner.Errs, "--bg")
