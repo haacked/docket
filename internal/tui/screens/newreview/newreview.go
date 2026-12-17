@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/haacked/docket/internal/core/config"
 	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/review"
 	"github.com/haacked/docket/internal/tui/format"
@@ -37,9 +38,6 @@ type Model struct {
 	// in the terminal and leaves it set. A move back to an engine that has a
 	// background mode runs there again.
 	Background bool
-	// Efforts are the levels ctrl+e cycles through after "", which leaves the
-	// level to the [effort] table.
-	Efforts []string
 	// EffortEngines are the engines that run at the chosen level. An engine
 	// outside it leaves Effort set, so a move back sends it again.
 	EffortEngines []string
@@ -96,7 +94,7 @@ func (m Model) SetWidth(width int) Model {
 	return m
 }
 
-func New(styles Styles, engines, backgroundEngines, efforts, effortEngines []string, engine, defaultRepo string, background bool) Model {
+func New(styles Styles, engines, backgroundEngines, effortEngines []string, engine, defaultRepo string, background bool) Model {
 	input := textinput.New()
 	input.Placeholder = "https://github.com/org/repo/pull/123"
 	input.Prompt = "› "
@@ -110,7 +108,6 @@ func New(styles Styles, engines, backgroundEngines, efforts, effortEngines []str
 		Engine:            engine,
 		Engines:           engines,
 		BackgroundEngines: backgroundEngines,
-		Efforts:           efforts,
 		EffortEngines:     effortEngines,
 		Background:        background,
 		DefaultRepo:       defaultRepo,
@@ -288,7 +285,7 @@ func (m Model) choose(key tea.KeyPressMsg) (Model, tea.Cmd) {
 // nextEffort moves the override to the next level. After the last level it goes
 // back to the table's.
 func (m Model) nextEffort() Model {
-	m.Effort = choice.Next(append([]string{""}, m.Efforts...), m.Effort)
+	m.Effort = choice.Next(append([]string{""}, config.EffortLevels...), m.Effort)
 	return m
 }
 

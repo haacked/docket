@@ -32,3 +32,25 @@ func TestTheNewReviewScreensEffortReachesTheDryRun(t *testing.T) {
 		})
 	}
 }
+
+// Outside a dry run, the screen's override is the level the prepared record
+// stores, and an empty one leaves the level to config.toml.
+func TestTheNewReviewScreensEffortReachesThePreparedRecord(t *testing.T) {
+	for _, tc := range []struct{ override, want string }{
+		{"low", "low"},
+		{"", "xhigh"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			svc, _ := cloningService(t)
+			svc.Cfg.Effort = config.Effort{Review: "xhigh"}
+			a := New(svc, svc.Cfg, "", false)
+
+			_, cmd := a.Update(msg.StartReview{Input: "haacked/docket#7", Engine: "claude", Background: true, Effort: tc.override})
+
+			prepared := only[preparedMsg](t, cmd)
+			if prepared.record.Effort != tc.want {
+				t.Errorf("the prepared record's effort = %q, want %q", prepared.record.Effort, tc.want)
+			}
+		})
+	}
+}

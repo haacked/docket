@@ -11,7 +11,7 @@ import (
 )
 
 func model() Model {
-	return New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, levels, []string{"claude"}, "claude", "", false)
+	return New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, []string{"claude"}, "claude", "", false)
 }
 
 func typed(m Model, text string) Model {
@@ -52,7 +52,7 @@ func TestEnterIgnoresABareNumberWithNoDefaultRepo(t *testing.T) {
 }
 
 func TestABareNumberWorksWithADefaultRepo(t *testing.T) {
-	m := typed(New(Styles{}, []string{"claude"}, []string{"claude"}, levels, []string{"claude"}, "claude", "haacked/docket", false), "123")
+	m := typed(New(Styles{}, []string{"claude"}, []string{"claude"}, []string{"claude"}, "claude", "haacked/docket", false), "123")
 
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
@@ -179,7 +179,7 @@ func TestTheBackgroundChoiceWaitsOutAnEngineThatHasNone(t *testing.T) {
 }
 
 func TestAScreenBuiltForTheBackgroundStartsThere(t *testing.T) {
-	m := typed(New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, levels, []string{"claude"}, "claude", "", true), typedURL)
+	m := typed(New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, []string{"claude"}, "claude", "", true), typedURL)
 
 	if view := m.View(); !strings.Contains(view, "in the background") {
 		t.Errorf("the view does not say the review runs in the background:\n%s", view)
@@ -193,7 +193,7 @@ func TestAScreenBuiltForTheBackgroundStartsThere(t *testing.T) {
 // A codex default with the background preference set runs codex in the
 // terminal. A tab to claude sends a background review again.
 func TestABackgroundScreenThatStartsOnCodexRunsInTheTerminal(t *testing.T) {
-	m := typed(New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, levels, []string{"claude"}, "codex", "", true), typedURL)
+	m := typed(New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, []string{"claude"}, "codex", "", true), typedURL)
 
 	if view := m.View(); !strings.Contains(view, "codex has no background mode") {
 		t.Errorf("the screen does not say why codex runs in the terminal:\n%s", view)

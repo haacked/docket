@@ -33,6 +33,18 @@ func TestEveryClaudeLaunchPassesTheRecordsEffort(t *testing.T) {
 	}
 }
 
+func TestAttachingToALiveBackgroundSessionPassesNoEffort(t *testing.T) {
+	rec := record()
+	rec.Effort = "xhigh"
+	rec.BGID = "6d681a76"
+
+	spec, _ := Claude{}.OpenSpec(rec, BGStatus{Live: true}, Paths{})
+
+	if !slices.Contains(spec.Args, "attach") || slices.Contains(spec.Args, "--effort") {
+		t.Errorf("args = %q, want an attach with no --effort", spec.Args)
+	}
+}
+
 // The prompt is the last argument of an interactive start, so a flag after it
 // would be read as part of the session's first message.
 func TestEffortComesBeforeThePrompt(t *testing.T) {

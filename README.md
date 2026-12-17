@@ -52,7 +52,7 @@ own_pr = "high"    # reviews of your own pull request; review's level when unset
 ask = "medium"     # sessions that answer questions about a review's notes
 ```
 
-Each level is one of `low`, `medium`, `high`, `xhigh`, or `max`. A level that is unset or empty passes no flag, so `claude` uses your own settings. `ask` does not fall back to `review`. `ctrl+e` on the new review screen overrides the level for that one review: it cycles from "by config" through `low` to `max` and back. A re-review started with `u` takes its level from `config.toml`. The level is stored with the review, so opening its session again later runs at the same level. Only `claude` takes a level for now. review-code under `codex` runs each reviewer as its own `codex` process at the reasoning effort in that reviewer's own config, so docket passes `codex` nothing.
+Each level is one of `low`, `medium`, `high`, `xhigh`, or `max`. When `review` or `ask` is unset or empty, docket passes no flag, so `claude` uses your own settings. An unset or empty `own_pr` takes `review`'s level. `ask` does not fall back to `review`. docket refuses a `config.toml` with any other level or any other key in `[effort]`, so keep top-level keys above the table. `ctrl+e` on the new review screen overrides the level for that one review: it cycles from "by config" through `low` to `max` and back. A re-review started with `u` takes its level from `config.toml`. The level is stored with the review, so opening its session again later runs at the same level. Only `claude` takes a level for now. review-code under `codex` runs each reviewer as its own `codex` process at the reasoning effort in that reviewer's own config, so docket passes `codex` nothing.
 
 ## Claude account
 

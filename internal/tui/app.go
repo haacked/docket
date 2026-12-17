@@ -114,7 +114,6 @@ func New(svc *session.Service, cfg config.Config, initialInput string, dryRun bo
 			newreview.Styles{Label: s.Label, Dim: s.Dim, Err: s.Err},
 			engine.Names(),
 			engine.BackgroundNames(),
-			config.EffortLevels,
 			engine.EffortNames(),
 			cfg.DefaultEngine,
 			cfg.DefaultRepo,

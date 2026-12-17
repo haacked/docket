@@ -251,6 +251,9 @@ func Parse(path string, data []byte) (Config, error) {
 	if err := checkKeyCase(path, values); err != nil {
 		return cfg, err
 	}
+	if err := checkEffortKeys(path, values); err != nil {
+		return cfg, err
+	}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -282,6 +285,30 @@ func checkKeyCase(path string, values map[string]any) error {
 		return nil
 	}
 	return fmt.Errorf("%s sets a key more than once in different case (%s); keep one spelling", path, strings.Join(twice, "; "))
+}
+
+// checkEffortKeys refuses a key in the [effort] table that names no field of
+// Effort. TOML puts every key below a table header into that table, so a
+// top-level key such as teams written below [effort] would otherwise be dropped
+// without an error.
+func checkEffortKeys(path string, values map[string]any) error {
+	var unknown []string
+	for _, key := range matching(values, "effort") {
+		table, ok := values[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name := range table {
+			if !slices.ContainsFunc(effortKeys, func(field string) bool { return strings.EqualFold(name, field) }) {
+				unknown = append(unknown, key+"."+name)
+			}
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return fmt.Errorf("%s: %s is not an [effort] key (want %s); a top-level key belongs above the [effort] table", path, strings.Join(unknown, ", "), strings.Join(effortKeys, ", "))
 }
 
 // checkEffort refuses an [effort] level that claude would reject when the

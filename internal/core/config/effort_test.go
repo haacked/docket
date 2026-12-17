@@ -56,6 +56,33 @@ func TestLoadRefusesAnEffortLevelClaudeDoesNotAccept(t *testing.T) {
 	}
 }
 
+func TestLoadRefusesAKeyInTheEffortTableThatNamesNoLevel(t *testing.T) {
+	for _, tc := range []struct{ body, key string }{
+		{"[effort]\nreview = \"high\"\nteams = [\"PostHog/team-feature-flags\"]\n", "effort.teams"},
+		{"[effort]\nown-pr = \"high\"\n", "effort.own-pr"},
+	} {
+		_, path, err := loadBody(t, tc.body)
+
+		if err == nil {
+			t.Fatalf("Load accepted %s", tc.key)
+		}
+		if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("error = %q, want it to name the file and %s", err, tc.key)
+		}
+	}
+}
+
+func TestLoadAcceptsAnEffortKeyInAnyCase(t *testing.T) {
+	cfg, _, err := loadBody(t, "[effort]\nOwn_PR = \"high\"\n")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Effort.OwnPR != "high" {
+		t.Errorf("own_pr = %q, want high", cfg.Effort.OwnPR)
+	}
+}
+
 func TestParseRefusesAnEffortKeySetTwiceInDifferentCase(t *testing.T) {
 	isolate(t, "")
 
