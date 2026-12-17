@@ -912,7 +912,8 @@ func TestStartReviewNamesTheTrustCommandUnderTheRecordsAccount(t *testing.T) {
 
 	res := f.start(t, nil)
 
-	refused(t, res, "`env CLAUDE_CONFIG_DIR="+account+" claude --setting-sources user ")
+	// The command quotes a path that holds a space, so the path is its own piece.
+	refused(t, res, "`env CLAUDE_CONFIG_DIR=", account, " claude --setting-sources user ")
 }
 
 func TestAToolCallKeepsTheOldSettingsWhenConfigDoesNotLoad(t *testing.T) {
