@@ -17,10 +17,15 @@ var effortTable = config.Effort{Review: "xhigh", OwnPR: "high", Ask: "medium"}
 // whose signed-in user is haacked. author wrote the pull request.
 func effortService(t *testing.T, author string) (*Service, *fakeGH) {
 	t.Helper()
+	return effortServiceOn(t, author, newFakeGit())
+}
+
+func effortServiceOn(t *testing.T, author string, gitc *fakeGit) (*Service, *fakeGH) {
+	t.Helper()
 	info := prInfo()
 	info.Author.Login = author
 	ghc := &fakeGH{login: "haacked", info: info}
-	svc, _ := newService(t, ghc, newFakeGit())
+	svc, _ := newService(t, ghc, gitc)
 	svc.Cfg.Effort = effortTable
 	return svc, ghc
 }
@@ -141,17 +146,19 @@ func TestAnEmptyTablePassesNoEffort(t *testing.T) {
 
 // codex launches with no effort, so its record stores none, whatever the table
 // or the override says.
+var engineEffortRows = []struct {
+	name, engine, author, override, want string
+}{
+	{"claude on someone else's", "claude", "someone", "", "xhigh"},
+	{"claude on your own", "claude", "haacked", "", "high"},
+	{"claude with the override", "claude", "someone", "max", "max"},
+	{"codex on someone else's", "codex", "someone", "", ""},
+	{"codex on your own", "codex", "haacked", "", ""},
+	{"codex with the override", "codex", "someone", "max", ""},
+}
+
 func TestTheRecordStoresTheEffortItsEngineRunsAt(t *testing.T) {
-	for _, tc := range []struct {
-		name, engine, author, override, want string
-	}{
-		{"claude on someone else's", "claude", "someone", "", "xhigh"},
-		{"claude on your own", "claude", "haacked", "", "high"},
-		{"claude with the override", "claude", "someone", "max", "max"},
-		{"codex on someone else's", "codex", "someone", "", ""},
-		{"codex on your own", "codex", "haacked", "", ""},
-		{"codex with the override", "codex", "someone", "max", ""},
-	} {
+	for _, tc := range engineEffortRows {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _ := effortService(t, tc.author)
 
@@ -168,6 +175,30 @@ func TestTheRecordStoresTheEffortItsEngineRunsAt(t *testing.T) {
 			}
 			if got := effortOf(spec); got != tc.want || (tc.want == "" && strings.Contains(spec.String(), "effort")) {
 				t.Errorf("launch %s passes effort %q, want %q", spec, got, tc.want)
+			}
+		})
+	}
+}
+
+// Prepare appends the record before it clones, and a failed clone leaves that
+// record stored.
+func TestTheRecordAFailedCloneLeavesStoresTheEffortItsEngineRunsAt(t *testing.T) {
+	for _, tc := range engineEffortRows {
+		t.Run(tc.name, func(t *testing.T) {
+			gitc := newFakeGit()
+			gitc.failAt = "fetch"
+			svc, _ := effortServiceOn(t, tc.author, gitc)
+
+			if _, _, err := svc.Prepare(context.Background(), unlisted, tc.engine, review.ModeInteractive, review.IntentReview, tc.override); err == nil {
+				t.Fatal("Prepare succeeded, want the fetch failure")
+			}
+
+			records := stored(t, svc)
+			if len(records) != 1 {
+				t.Fatalf("records = %d, want 1", len(records))
+			}
+			if records[0].Effort != tc.want {
+				t.Errorf("stored effort = %q, want %q", records[0].Effort, tc.want)
 			}
 		})
 	}

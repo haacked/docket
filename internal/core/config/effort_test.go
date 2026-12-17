@@ -68,6 +68,7 @@ func TestLoadRefusesAKeyInTheEffortTableThatNamesNoLevel(t *testing.T) {
 		{"a dotted key under a table in another case", "[Effort]\nown.pr = \"high\"\n", "Effort.own.pr"},
 		{"a sub-table", "[effort.own]\npr = \"high\"\n", "effort.own.pr"},
 		{"an inline table", "[effort]\nown = { pr = \"high\" }\n", "effort.own.pr"},
+		{"a key below a level", "[effort]\nreview.level = \"high\"\n", "effort.review"},
 		{"every level set", "[effort]\nreview = \"high\"\nown_pr = \"low\"\nask = \"medium\"\n", ""},
 		{"an unknown top-level key", "colour = \"blue\"\n", ""},
 		{"an unknown dotted top-level key", "other.own.pr = \"high\"\n", ""},
