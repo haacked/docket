@@ -18,9 +18,9 @@ import (
 //
 // The session gets none of docket's own tools. It reads what the pull request's
 // author wrote. Nobody is there to confirm a tool call. --disallowedTools takes
-// every argument after it, so it follows the prompt.
+// every argument after it, so it comes last.
 func (Claude) StartBackground(rec review.Record, paths Paths) exec.CommandSpec {
-	return claudeCommand(paths, rec.Dir, slices.Concat([]string{"--bg", "/review-code " + reviewArgs(rec) + unattended}, userSettings, []string{"--disallowedTools", docketTools})...)
+	return claudeCommand(paths, rec.Dir, slices.Concat([]string{"--bg", "/review-code " + reviewArgs(rec) + unattended}, sessionFlags(rec), []string{"--disallowedTools", docketTools})...)
 }
 
 // docketTools is the permission rule that matches every tool of an MCP server

@@ -859,7 +859,7 @@ func TestSubmitReviewTellsAnInteractiveSessionWhenDocketReadsItsDraft(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, _, err := f.svc.Prepare(t.Context(), ref, "claude", review.ModeInteractive, review.IntentReview)
+	rec, _, err := f.svc.Prepare(t.Context(), ref, "claude", review.ModeInteractive, review.IntentReview, "")
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}

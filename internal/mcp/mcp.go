@@ -239,7 +239,7 @@ func (s *server) start(ctx context.Context, _ *sdk.CallToolRequest, in startInpu
 		intent = in.Existing
 	}
 
-	rec, plan, err := s.svc.Prepare(ctx, ref, s.engine, review.ModeBackground, intent)
+	rec, plan, err := s.svc.Prepare(ctx, ref, s.engine, review.ModeBackground, intent, "")
 	// Prepare records the review before it provisions it, so a failure after that
 	// leaves a record open that no tool can clear.
 	if err != nil && rec.ID != "" {

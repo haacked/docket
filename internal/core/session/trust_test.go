@@ -78,7 +78,7 @@ func TestABackgroundReviewTrustsItsCloneBeforeItLaunches(t *testing.T) {
 	ghc := &fakeGH{login: "haacked", info: prInfo()}
 	svc, _ := newService(t, ghc, newFakeGit())
 	file := defaultClaudeConfig(t, svc)
-	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview, "")
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestTrustGoesToTheRecordsAccount(t *testing.T) {
 	namedFile, laterFile := configFor(named), configFor(later)
 	svc.Cfg.ClaudeConfigDir = named
 	svc.Runner = bgRunner(unlisted.String())
-	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+	rec, _, err := svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview, "")
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestADryRunTrustsNothing(t *testing.T) {
 	file := defaultClaudeConfig(t, svc)
 	rec := prepareWith(t, svc, unlisted, "claude", review.IntentReview)
 
-	if _, _, err := svc.Explain(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview); err != nil {
+	if _, _, err := svc.Explain(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview, ""); err != nil {
 		t.Fatalf("Explain: %v", err)
 	}
 	if _, err := svc.ExplainResume(rec); err != nil {

@@ -506,10 +506,10 @@ func TestACodexReviewDoesNotReadTheLimitsLog(t *testing.T) {
 	// A directory in the log's place fails every read of it.
 	svc.Paths.Limits = t.TempDir()
 
-	if _, _, err := svc.Prepare(context.Background(), unlisted, "codex", review.ModeInteractive, review.IntentReview); err != nil {
+	if _, _, err := svc.Prepare(context.Background(), unlisted, "codex", review.ModeInteractive, review.IntentReview, ""); err != nil {
 		t.Errorf("Prepare(codex): %v", err)
 	}
-	if _, _, err := svc.Prepare(context.Background(), pr.Ref{Org: "haacked", Repo: "docket", Number: 8}, "claude", review.ModeInteractive, review.IntentReview); err == nil {
+	if _, _, err := svc.Prepare(context.Background(), pr.Ref{Org: "haacked", Repo: "docket", Number: 8}, "claude", review.ModeInteractive, review.IntentReview, ""); err == nil {
 		t.Error("Prepare(claude) ignored a limits log it could not read")
 	}
 }

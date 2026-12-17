@@ -270,4 +270,9 @@ type Record struct {
 	// under, or "" for claude's default. claude keeps a session under that
 	// directory. Every command about the session therefore names the same one.
 	ClaudeConfigDir string `json:"claude_config_dir"`
+	// Effort is the --effort level of the review session, or "" for no flag.
+	// claude does not keep the level across --resume, so every launch of the
+	// session passes it again. A question-and-answer session runs at the ask
+	// level instead.
+	Effort string `json:"effort"`
 }

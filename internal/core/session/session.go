@@ -638,8 +638,11 @@ func (s *Service) peekLogin(ctx context.Context) (string, error) {
 // provisions a row. On tier 2 that puts the files the notes cite in the working
 // directory. On tier 1 the working directory is the shared scratch repository,
 // so the ask prompt sends the agent to GitHub for the files.
-func (s *Service) Prepare(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent) (review.Record, Plan, error) {
-	rec, plan, info, _, err := s.resolve(ctx, ref, engineName, mode, intent)
+//
+// effort overrides the [effort] level of the review session when it is not
+// empty.
+func (s *Service) Prepare(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent, effort string) (review.Record, Plan, error) {
+	rec, plan, info, _, err := s.resolve(ctx, ref, engineName, mode, intent, effort)
 	if err != nil {
 		return review.Record{}, Plan{}, err
 	}
@@ -677,6 +680,7 @@ func (s *Service) Prepare(ctx context.Context, ref pr.Ref, engineName string, mo
 		return s.fail(rec, plan, err)
 	}
 	rec.OwnPR = ownPR(rec.Author, me)
+	rec.Effort = reviewEffort(s.Config(), rec, effort)
 
 	rec.PriorReviewIDs = review.PriorSubmittedIDs(reviews, me)
 	rec.PriorPendingID = review.PendingReviewID(reviews, me)
@@ -757,9 +761,12 @@ func (s *Service) Existing(ctx context.Context, ref pr.Ref) (review.Found, error
 
 // resolve works out everything about a review that reads nothing but GitHub and
 // repos.conf. Prepare goes on to provision and record. Explain stops here.
-func (s *Service) resolve(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent) (review.Record, Plan, gh.PRInfo, engine.Engine, error) {
+func (s *Service) resolve(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent, effort string) (review.Record, Plan, gh.PRInfo, engine.Engine, error) {
 	eng, err := engine.For(engineName)
 	if err != nil {
+		return review.Record{}, Plan{}, gh.PRInfo{}, nil, err
+	}
+	if err := config.CheckEffort(effort); err != nil {
 		return review.Record{}, Plan{}, gh.PRInfo{}, nil, err
 	}
 
@@ -824,24 +831,26 @@ func (s *Service) resolve(ctx context.Context, ref pr.Ref, engineName string, mo
 		// The cached login, because Explain reaches here too and a dry run asks
 		// GitHub for nothing it can avoid. Prepare settles it properly below. A
 		// dry run on an install that has never cached a login therefore leaves
-		// --self off the command it prints.
+		// --self off the command it prints. It also shows the review level where
+		// the launch would use the own_pr level.
 		OwnPR:           ownPR(info.Author.Login, s.Config().GitHubUser),
 		ClaudeConfigDir: claudeDir,
 	}
+	rec.Effort = reviewEffort(cfg, rec, effort)
 	return rec, plan, info, eng, nil
 }
 
 // Explain says what a review would do without doing any of it. A dry run must not
 // provision. A check that reads what provisioning would have written then tells
 // the user nothing, so Explain stops before both.
-func (s *Service) Explain(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent) (Plan, exec.CommandSpec, error) {
-	rec, plan, _, eng, err := s.resolve(ctx, ref, engineName, mode, intent)
+func (s *Service) Explain(ctx context.Context, ref pr.Ref, engineName string, mode review.Mode, intent review.Intent, effort string) (Plan, exec.CommandSpec, error) {
+	rec, plan, _, eng, err := s.resolve(ctx, ref, engineName, mode, intent, effort)
 	if err != nil {
 		return Plan{}, exec.CommandSpec{}, err
 	}
 	if intent == review.IntentAsk {
 		rec.AskSessionID = eng.NewSessionID()
-		return plan, eng.Ask(rec, s.enginePaths(rec.ClaudeConfigDir)), nil
+		return plan, eng.Ask(s.asAsk(rec), s.enginePaths(rec.ClaudeConfigDir)), nil
 	}
 	spec, err := s.startSpec(eng, rec)
 	return plan, spec, err
@@ -1065,12 +1074,12 @@ func (s *Service) askSpecFor(rec review.Record) (review.Record, exec.CommandSpec
 	}
 
 	if rec.AskSessionID != "" {
-		if spec, ok := eng.Resume(asAsk(rec), s.enginePaths(rec.ClaudeConfigDir)); ok {
+		if spec, ok := eng.Resume(s.asAsk(rec), s.enginePaths(rec.ClaudeConfigDir)); ok {
 			return rec, spec, nil
 		}
 	}
 	rec.AskSessionID = eng.NewSessionID()
-	return rec, eng.Ask(rec, s.enginePaths(rec.ClaudeConfigDir)), nil
+	return rec, eng.Ask(s.asAsk(rec), s.enginePaths(rec.ClaudeConfigDir)), nil
 }
 
 // AfterAsk records the session a question-and-answer launch left behind, then
@@ -1088,7 +1097,7 @@ func (s *Service) AfterAsk(ctx context.Context, rec review.Record, childErr erro
 	if childErr != nil {
 		current.Err = childErr.Error()
 	}
-	id, err := s.capture(asAsk(rec))
+	id, err := s.capture(s.asAsk(rec))
 	if err != nil {
 		current.Err = err.Error()
 	} else if id != "" {
@@ -1136,10 +1145,12 @@ func (s *Service) latest(rec review.Record) review.Record {
 
 // asAsk is the record as an engine sees the question-and-answer session. Resume
 // reads SessionID and CaptureSessionID reads StartedAt, and on the record both
-// belong to the review session.
-func asAsk(rec review.Record) review.Record {
+// belong to the review session. The copy never reaches the index, because the
+// record's own Effort is the level its review session resumes at.
+func (s *Service) asAsk(rec review.Record) review.Record {
 	rec.SessionID = rec.AskSessionID
 	rec.StartedAt = rec.AskStartedAt
+	rec.Effort = s.Config().Effort.Ask
 	return rec
 }
 
@@ -1270,6 +1281,7 @@ func (s *Service) rearm(ctx context.Context, rec review.Record, intent review.In
 	}
 	rec.Intent = intent
 	rec.Mode = mode
+	rec.Effort = reviewEffort(s.Config(), rec, "")
 	rec.SessionID = ""
 	rec.Err = ""
 	rec.CloneInUse = false
@@ -1379,6 +1391,15 @@ func refuseRefresh(rec review.Record) error {
 		return fmt.Errorf("%s is %s, so there is no session to read GitHub against", rec.Ref, rec.State)
 	}
 	return nil
+}
+
+// reviewEffort is the level rec's review session launches at. An engine outside
+// engine.EffortNames launches with no level, so its record stores none.
+func reviewEffort(cfg config.Config, rec review.Record, override string) string {
+	if !slices.Contains(engine.EffortNames(), rec.Engine) {
+		return ""
+	}
+	return cfg.Effort.ForReview(rec.OwnPR, override)
 }
 
 // ownPR reports whether the pull request is the signed-in user's own. An

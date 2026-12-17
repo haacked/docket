@@ -80,6 +80,45 @@ type Config struct {
 	// Teams are the "org/team" slugs whose review requests the requests screen
 	// lists alongside the ones that name the user. The teams screen writes it.
 	Teams []string `toml:"teams"`
+	// Effort is the [effort] table. docket reads it and never writes it.
+	Effort Effort `toml:"effort"`
+}
+
+// EffortLevels are the values claude's --effort accepts, lowest first.
+var EffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+// Effort is the --effort level each kind of claude session runs at. An empty
+// level passes no flag, so claude reads the user's own settings.
+type Effort struct {
+	// Review is the level for a review of someone else's pull request.
+	Review string `toml:"review"`
+	// OwnPR is the level for a review of your own pull request. Empty means
+	// Review.
+	OwnPR string `toml:"own_pr"`
+	// Ask is the level for a question-and-answer session about a review's notes.
+	// It does not fall back to Review.
+	Ask string `toml:"ask"`
+}
+
+// ForReview is the level a review runs at. A non-empty override wins over the
+// table.
+func (e Effort) ForReview(ownPR bool, override string) string {
+	if override != "" {
+		return override
+	}
+	if ownPR {
+		return cmp.Or(e.OwnPR, e.Review)
+	}
+	return e.Review
+}
+
+// CheckEffort refuses a level claude's --effort does not accept. An empty level
+// is allowed and passes no flag.
+func CheckEffort(level string) error {
+	if level == "" || slices.Contains(EffortLevels, level) {
+		return nil
+	}
+	return fmt.Errorf("effort %q is not one of %s", level, strings.Join(EffortLevels, ", "))
 }
 
 // Paths are the files and directories under DOCKET_HOME.
@@ -212,15 +251,22 @@ func Parse(path string, data []byte) (Config, error) {
 	if err := checkKeyCase(path, values); err != nil {
 		return cfg, err
 	}
-	if err := toml.Unmarshal(data, &cfg); err != nil {
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
-	// This runs right after unmarshal, before expand fills in a default.
-	// Unmarshal leaves an omitted key at the literal's default, so it always
+	if err := checkEffortKeys(path, md.Undecoded()); err != nil {
+		return cfg, err
+	}
+	// This runs right after decoding, before expand fills in a default.
+	// Decoding leaves an omitted key at the literal's default, so it always
 	// passes here. An explicit empty string overwrites that default, so it
 	// fails here.
 	if cfg.DefaultRun != RunBackground && cfg.DefaultRun != RunTerminal {
 		return cfg, fmt.Errorf("%s: default_run is %q, want %q or %q", path, cfg.DefaultRun, RunBackground, RunTerminal)
+	}
+	if err := checkEffort(path, cfg.Effort); err != nil {
+		return cfg, err
 	}
 	return checkDirs(path, expand(cfg))
 }
@@ -230,16 +276,63 @@ func Parse(path string, data []byte) (Config, error) {
 // the map, so such a file would set the field to either value. Keys that name
 // no field are left alone, because the decoder ignores them.
 func checkKeyCase(path string, values map[string]any) error {
-	var twice []string
-	for _, field := range fileKeys {
-		if keys := matching(values, field); len(keys) > 1 {
-			twice = append(twice, strings.Join(keys, " and "))
+	twice := setTwice(values, fileKeys)
+	for _, key := range matching(values, "effort") {
+		if table, ok := values[key].(map[string]any); ok {
+			twice = append(twice, setTwice(table, effortKeys)...)
 		}
 	}
 	if len(twice) == 0 {
 		return nil
 	}
 	return fmt.Errorf("%s sets a key more than once in different case (%s); keep one spelling", path, strings.Join(twice, "; "))
+}
+
+// checkEffortKeys refuses a key in the [effort] table that names no field of
+// Effort. TOML puts every key below a table header into that table, so a
+// top-level key such as teams written below [effort] would otherwise be dropped
+// without an error. A dotted key such as own.pr is a key of a table inside
+// [effort], so the check covers every depth. It ignores a top-level key that
+// names no field.
+func checkEffortKeys(path string, undecoded []toml.Key) error {
+	var unknown []string
+	for _, key := range undecoded {
+		if len(key) >= 2 && strings.EqualFold(key[0], "effort") {
+			unknown = append(unknown, key.String())
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return fmt.Errorf("%s: %s is not an [effort] key (want %s); a top-level key belongs above the [effort] table", path, strings.Join(unknown, ", "), strings.Join(effortKeys, ", "))
+}
+
+// checkEffort refuses an [effort] level that claude would reject when the
+// session launches.
+func checkEffort(path string, e Effort) error {
+	for _, key := range []struct{ name, level string }{
+		{"review", e.Review},
+		{"own_pr", e.OwnPR},
+		{"ask", e.Ask},
+	} {
+		if err := CheckEffort(key.level); err != nil {
+			return fmt.Errorf("%s: effort.%s: %w", path, key.name, err)
+		}
+	}
+	return nil
+}
+
+// setTwice lists each of fields that values sets more than once in different
+// case.
+func setTwice(values map[string]any, fields []string) []string {
+	var twice []string
+	for _, field := range fields {
+		if keys := matching(values, field); len(keys) > 1 {
+			twice = append(twice, strings.Join(keys, " and "))
+		}
+	}
+	return twice
 }
 
 func defaults() Config {
@@ -330,11 +423,11 @@ func accountDir(dir, defaultDir string) string {
 
 // Reloaded is c with the keys a running docket reloads taken from fresh, which
 // is config.toml read again. Those keys are claude_config_dir,
-// claude_fallback_config_dirs, teams, github_user, and default_repo. Every
-// other field keeps its value from startup. review_code_dir and
-// codex_sessions_dir locate the notes, worktrees, and sessions of open
-// records. --engine overrides default_engine after Load. The new review screen
-// reads default_run only when docket starts.
+// claude_fallback_config_dirs, teams, github_user, default_repo, and the
+// [effort] table. Every other field keeps its value from startup.
+// review_code_dir and codex_sessions_dir locate the notes, worktrees, and
+// sessions of open records. --engine overrides default_engine after Load. The
+// new review screen reads default_run only when docket starts.
 func (c Config) Reloaded(fresh Config) Config {
 	c.ClaudeConfigDir = fresh.ClaudeConfigDir
 	c.ClaudeHeadSource = fresh.ClaudeHeadSource
@@ -342,6 +435,7 @@ func (c Config) Reloaded(fresh Config) Config {
 	c.Teams = fresh.Teams
 	c.GitHubUser = fresh.GitHubUser
 	c.DefaultRepo = fresh.DefaultRepo
+	c.Effort = fresh.Effort
 	return c
 }
 
@@ -358,17 +452,22 @@ func SaveKey(path, key string, value any) error {
 	})
 }
 
-// fileKeys are the keys of config.toml that set a field of Config.
-var fileKeys = func() []string {
+// fileKeys are the keys of config.toml that set a field of Config. effortKeys
+// are the keys of its [effort] table.
+var (
+	fileKeys   = tomlKeys(reflect.TypeFor[Config]())
+	effortKeys = tomlKeys(reflect.TypeFor[Effort]())
+)
+
+func tomlKeys(t reflect.Type) []string {
 	var keys []string
-	t := reflect.TypeFor[Config]()
 	for i := range t.NumField() {
 		if key, _, _ := strings.Cut(t.Field(i).Tag.Get("toml"), ","); key != "" && key != "-" {
 			keys = append(keys, key)
 		}
 	}
 	return keys
-}()
+}
 
 // deleteKey removes every key of values that matches name without regard to
 // case.
