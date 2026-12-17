@@ -56,19 +56,39 @@ func TestLoadRefusesAnEffortLevelClaudeDoesNotAccept(t *testing.T) {
 	}
 }
 
+// An empty key means Load accepts the file.
 func TestLoadRefusesAKeyInTheEffortTableThatNamesNoLevel(t *testing.T) {
-	for _, tc := range []struct{ body, key string }{
-		{"[effort]\nreview = \"high\"\nteams = [\"PostHog/team-feature-flags\"]\n", "effort.teams"},
-		{"[effort]\nown-pr = \"high\"\n", "effort.own-pr"},
+	for _, tc := range []struct{ name, body, key string }{
+		{"a top-level key below the header", "[effort]\nreview = \"high\"\nteams = [\"PostHog/team-feature-flags\"]\n", "effort.teams"},
+		{"a misspelled key", "[effort]\nown-pr = \"high\"\n", "effort.own-pr"},
+		{"a dotted key", "[effort]\nown.pr = \"high\"\n", "effort.own.pr"},
+		{"a dotted key beside a level", "[effort]\nreview = \"high\"\nown.pr = \"low\"\n", "effort.own.pr"},
+		{"a dotted key at the top level", "effort.own.pr = \"high\"\n", "effort.own.pr"},
+		{"a deeper dotted key", "[effort]\na.b.c = \"high\"\n", "effort.a.b.c"},
+		{"a dotted key under a table in another case", "[Effort]\nown.pr = \"high\"\n", "Effort.own.pr"},
+		{"a sub-table", "[effort.own]\npr = \"high\"\n", "effort.own.pr"},
+		{"an inline table", "[effort]\nown = { pr = \"high\" }\n", "effort.own.pr"},
+		{"every level set", "[effort]\nreview = \"high\"\nown_pr = \"low\"\nask = \"medium\"\n", ""},
+		{"an unknown top-level key", "colour = \"blue\"\n", ""},
+		{"an unknown dotted top-level key", "other.own.pr = \"high\"\n", ""},
+		{"an unknown table", "[efforts]\nown.pr = \"high\"\n", ""},
 	} {
-		_, path, err := loadBody(t, tc.body)
+		t.Run(tc.name, func(t *testing.T) {
+			_, path, err := loadBody(t, tc.body)
 
-		if err == nil {
-			t.Fatalf("Load accepted %s", tc.key)
-		}
-		if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.key) {
-			t.Errorf("error = %q, want it to name the file and %s", err, tc.key)
-		}
+			if tc.key == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Load accepted %s", tc.key)
+			}
+			if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("error = %q, want it to name the file and %s", err, tc.key)
+			}
+		})
 	}
 }
 

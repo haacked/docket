@@ -291,11 +291,13 @@ func checkKeyCase(path string, values map[string]any) error {
 // checkEffortKeys refuses a key in the [effort] table that names no field of
 // Effort. TOML puts every key below a table header into that table, so a
 // top-level key such as teams written below [effort] would otherwise be dropped
-// without an error. It ignores a top-level key that names no field.
+// without an error. A dotted key such as own.pr is a key of a table inside
+// [effort], so the check covers every depth. It ignores a top-level key that
+// names no field.
 func checkEffortKeys(path string, undecoded []toml.Key) error {
 	var unknown []string
 	for _, key := range undecoded {
-		if len(key) == 2 && strings.EqualFold(key[0], "effort") {
+		if len(key) >= 2 && strings.EqualFold(key[0], "effort") {
 			unknown = append(unknown, key.String())
 		}
 	}

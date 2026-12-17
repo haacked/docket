@@ -680,7 +680,7 @@ func (s *Service) Prepare(ctx context.Context, ref pr.Ref, engineName string, mo
 		return s.fail(rec, plan, err)
 	}
 	rec.OwnPR = ownPR(rec.Author, me)
-	rec.Effort = s.Config().Effort.ForReview(rec.OwnPR, effort)
+	rec.Effort = reviewEffort(s.Config(), rec, effort)
 
 	rec.PriorReviewIDs = review.PriorSubmittedIDs(reviews, me)
 	rec.PriorPendingID = review.PendingReviewID(reviews, me)
@@ -836,7 +836,7 @@ func (s *Service) resolve(ctx context.Context, ref pr.Ref, engineName string, mo
 		OwnPR:           ownPR(info.Author.Login, s.Config().GitHubUser),
 		ClaudeConfigDir: claudeDir,
 	}
-	rec.Effort = cfg.Effort.ForReview(rec.OwnPR, effort)
+	rec.Effort = reviewEffort(cfg, rec, effort)
 	return rec, plan, info, eng, nil
 }
 
@@ -1281,7 +1281,7 @@ func (s *Service) rearm(ctx context.Context, rec review.Record, intent review.In
 	}
 	rec.Intent = intent
 	rec.Mode = mode
-	rec.Effort = s.Config().Effort.ForReview(rec.OwnPR, "")
+	rec.Effort = reviewEffort(s.Config(), rec, "")
 	rec.SessionID = ""
 	rec.Err = ""
 	rec.CloneInUse = false
@@ -1391,6 +1391,15 @@ func refuseRefresh(rec review.Record) error {
 		return fmt.Errorf("%s is %s, so there is no session to read GitHub against", rec.Ref, rec.State)
 	}
 	return nil
+}
+
+// reviewEffort is the level rec's review session launches at. An engine outside
+// engine.EffortNames launches with no level, so its record stores none.
+func reviewEffort(cfg config.Config, rec review.Record, override string) string {
+	if !slices.Contains(engine.EffortNames(), rec.Engine) {
+		return ""
+	}
+	return cfg.Effort.ForReview(rec.OwnPR, override)
 }
 
 // ownPR reports whether the pull request is the signed-in user's own. An

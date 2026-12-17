@@ -85,15 +85,19 @@ func TestPrepareTakesTheOwnLevelOnceItLearnsTheLogin(t *testing.T) {
 
 func TestExplainPassesTheEffortPrepareWould(t *testing.T) {
 	for _, tc := range []struct {
-		name, author, override, want string
-		mode                         review.Mode
+		name, author, login, override, want string
+		mode                                review.Mode
 	}{
-		{"someone else's in the background", "someone", "", "xhigh", review.ModeBackground},
-		{"your own in the terminal", "haacked", "", "high", review.ModeInteractive},
-		{"the override", "someone", "low", "low", review.ModeBackground},
+		{"someone else's in the background", "someone", "haacked", "", "xhigh", review.ModeBackground},
+		{"your own in the terminal", "haacked", "haacked", "", "high", review.ModeInteractive},
+		{"the override", "someone", "haacked", "low", "low", review.ModeBackground},
+		// A dry run asks GitHub for no login, so it cannot tell the pull
+		// request is your own.
+		{"your own with no cached login", "haacked", "", "", "xhigh", review.ModeBackground},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _ := effortService(t, tc.author)
+			svc.Cfg.GitHubUser = tc.login
 
 			_, spec, err := svc.Explain(context.Background(), unlisted, "claude", tc.mode, review.IntentReview, tc.override)
 			if err != nil {
@@ -135,20 +139,68 @@ func TestAnEmptyTablePassesNoEffort(t *testing.T) {
 	}
 }
 
-func TestACodexReviewPassesNoEffort(t *testing.T) {
-	svc, _ := effortService(t, "someone")
+// codex launches with no effort, so its record stores none, whatever the table
+// or the override says.
+func TestTheRecordStoresTheEffortItsEngineRunsAt(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, author, override, want string
+	}{
+		{"claude on someone else's", "claude", "someone", "", "xhigh"},
+		{"claude on your own", "claude", "haacked", "", "high"},
+		{"claude with the override", "claude", "someone", "max", "max"},
+		{"codex on someone else's", "codex", "someone", "", ""},
+		{"codex on your own", "codex", "haacked", "", ""},
+		{"codex with the override", "codex", "someone", "max", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _ := effortService(t, tc.author)
 
-	rec, _, err := svc.Prepare(context.Background(), unlisted, "codex", review.ModeInteractive, review.IntentReview, "max")
-	if err != nil {
-		t.Fatalf("Prepare: %v", err)
+			rec, _, err := svc.Prepare(context.Background(), unlisted, tc.engine, review.ModeInteractive, review.IntentReview, tc.override)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if rec.Effort != tc.want || storedByID(t, svc, rec.ID).Effort != tc.want {
+				t.Errorf("effort = %q, stored %q, want %q", rec.Effort, storedByID(t, svc, rec.ID).Effort, tc.want)
+			}
+			_, spec, err := svc.LaunchSpec(context.Background(), rec)
+			if err != nil {
+				t.Fatalf("LaunchSpec: %v", err)
+			}
+			if got := effortOf(spec); got != tc.want || (tc.want == "" && strings.Contains(spec.String(), "effort")) {
+				t.Errorf("launch %s passes effort %q, want %q", spec, got, tc.want)
+			}
+		})
 	}
-	_, spec, err := svc.LaunchSpec(context.Background(), rec)
-	if err != nil {
-		t.Fatalf("LaunchSpec: %v", err)
-	}
+}
 
-	if strings.Contains(spec.String(), "effort") {
-		t.Errorf("spec = %s, want codex launched with no effort", spec)
+// A re-review takes the config's level without an override.
+func TestARereviewStoresTheEffortItsEngineRunsAt(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, author, want string
+	}{
+		{"claude on someone else's", "claude", "someone", "xhigh"},
+		{"claude on your own", "claude", "haacked", "high"},
+		{"codex on someone else's", "codex", "someone", ""},
+		{"codex on your own", "codex", "haacked", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _ := effortService(t, tc.author)
+			rec, _, err := svc.Prepare(context.Background(), unlisted, tc.engine, review.ModeInteractive, review.IntentReview, "")
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			rec.State = review.StateUnreviewed
+			rec.Effort = "low"
+
+			rearmed, err := svc.Rereview(context.Background(), rec, review.IntentOverwrite, review.ModeInteractive)
+			if err != nil {
+				t.Fatalf("Rereview: %v", err)
+			}
+
+			if rearmed.Effort != tc.want || storedByID(t, svc, rec.ID).Effort != tc.want {
+				t.Errorf("effort = %q, stored %q, want %q", rearmed.Effort, storedByID(t, svc, rec.ID).Effort, tc.want)
+			}
+		})
 	}
 }
 
