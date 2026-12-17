@@ -23,6 +23,19 @@ func TestStringShowsDirectoryScrubbedEnvironmentAndQuoting(t *testing.T) {
 	}
 }
 
+// A user pastes Shell into a shell, so it leaves out the bracketed directory.
+func TestShellIsStringWithoutTheDirectory(t *testing.T) {
+	spec := CommandSpec{Path: "claude", Args: []string{"--settings", `{"a":false}`}, Dir: "/tmp/x", Unset: []string{"CLAUDE_CONFIG_DIR"}}
+
+	want := `env -u CLAUDE_CONFIG_DIR claude --settings '{"a":false}'`
+	if got := spec.Shell(); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := spec.String(); got != "[/tmp/x] "+want {
+		t.Errorf("String() = %s, want the directory in brackets before %s", got, want)
+	}
+}
+
 func TestStringPutsTheUnsetsBeforeTheAssignments(t *testing.T) {
 	spec := CommandSpec{
 		Path:  "claude",

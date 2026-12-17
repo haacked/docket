@@ -27,10 +27,16 @@ type CommandSpec struct {
 }
 
 func (s CommandSpec) String() string {
-	var b strings.Builder
-	if s.Dir != "" {
-		fmt.Fprintf(&b, "[%s] ", s.Dir)
+	if s.Dir == "" {
+		return s.Shell()
 	}
+	return fmt.Sprintf("[%s] %s", s.Dir, s.Shell())
+}
+
+// Shell is the command as a line a shell runs, without the directory that
+// String puts in brackets.
+func (s CommandSpec) Shell() string {
+	var b strings.Builder
 	if len(s.Unset) > 0 || len(s.Set) > 0 {
 		b.WriteString("env")
 		for _, name := range s.Unset {

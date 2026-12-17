@@ -312,8 +312,7 @@ func (s *server) trustAdvice(rec review.Record) string {
 	}
 	// The command keeps the record's CLAUDE_CONFIG_DIR, because claude records
 	// trust in each account's own config.
-	spec.Dir = ""
-	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", spec, row)
+	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", spec.Shell(), row)
 }
 
 // askExisting refuses a start that has to choose what to do with the review that
