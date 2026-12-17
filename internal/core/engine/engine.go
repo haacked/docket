@@ -52,7 +52,8 @@ type Engine interface {
 	CaptureSessionID(rec review.Record, paths Paths) (string, error)
 	// Ask starts a session that answers questions about the record's notes. It
 	// runs no review, so it passes none of the review-code flags. The session id
-	// it runs under is rec.AskSessionID.
+	// it runs under is rec.AskSessionID. It runs at rec.Effort, which the caller
+	// sets to the ask level.
 	Ask(rec review.Record, paths Paths) exec.CommandSpec
 	// UsageLimit reports whether the session's last turn ended because the
 	// agent refused it for the account's usage limit. paths names the account
@@ -79,6 +80,12 @@ func For(name string) (Engine, error) {
 
 // Names lists the engines docket can launch.
 func Names() []string { return []string{Claude{}.Name(), Codex{}.Name()} }
+
+// EffortNames lists the engines that run at a record's Effort. codex is not one:
+// review-code runs each codex reviewer as its own `codex exec` at the effort in
+// that reviewer's agent file, so a level docket set would reach only the
+// orchestrator.
+func EffortNames() []string { return []string{Claude{}.Name()} }
 
 // reviewArgs is the review-code invocation for a record, after the prefix each
 // agent puts in front of it.

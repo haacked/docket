@@ -27,13 +27,15 @@ type Goto struct{ Screen Screen }
 // Intent is the user's answer when the pull request already has a review, as
 // one of review.Intent's values. It is empty on the first request, which is
 // the one that asks what is already there. RecordID names the dashboard record
-// to review again instead of the typed input.
+// to review again instead of the typed input. Effort is the --effort level
+// that overrides the [effort] table, or "" for the table's level.
 type StartReview struct {
 	Input      string
 	Engine     string
 	Background bool
 	Intent     string
 	RecordID   string
+	Effort     string
 }
 
 // OpenRereview asks for the choice between appending to a record's review and

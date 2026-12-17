@@ -4,6 +4,7 @@
 package newreview
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -35,7 +36,15 @@ type Model struct {
 	// Background is the user's choice. An engine with no background mode runs
 	// in the terminal and leaves it set. A move back to an engine that has a
 	// background mode runs there again.
-	Background  bool
+	Background bool
+	// Efforts are the levels ctrl+e cycles through after "", which leaves the
+	// level to the [effort] table.
+	Efforts []string
+	// EffortEngines are the engines that run at the chosen level. An engine
+	// outside it leaves Effort set, so a move back sends it again.
+	EffortEngines []string
+	// Effort is the level that overrides the table for this review, or "".
+	Effort      string
 	DefaultRepo string
 	Styles      Styles
 	Busy        string
@@ -87,7 +96,7 @@ func (m Model) SetWidth(width int) Model {
 	return m
 }
 
-func New(styles Styles, engines, backgroundEngines []string, engine, defaultRepo string, background bool) Model {
+func New(styles Styles, engines, backgroundEngines, efforts, effortEngines []string, engine, defaultRepo string, background bool) Model {
 	input := textinput.New()
 	input.Placeholder = "https://github.com/org/repo/pull/123"
 	input.Prompt = "› "
@@ -101,6 +110,8 @@ func New(styles Styles, engines, backgroundEngines []string, engine, defaultRepo
 		Engine:            engine,
 		Engines:           engines,
 		BackgroundEngines: backgroundEngines,
+		Efforts:           efforts,
+		EffortEngines:     effortEngines,
 		Background:        background,
 		DefaultRepo:       defaultRepo,
 		Styles:            styles,
@@ -117,6 +128,19 @@ func (m Model) CanBackground() bool {
 // background reports whether the review would run in the background.
 func (m Model) background() bool {
 	return m.Background && m.CanBackground()
+}
+
+// CanEffort reports whether the chosen engine runs at the level ctrl+e picks.
+func (m Model) CanEffort() bool {
+	return slices.Contains(m.EffortEngines, m.engine())
+}
+
+// effort is the level the review would send.
+func (m Model) effort() string {
+	if !m.CanEffort() {
+		return ""
+	}
+	return m.Effort
 }
 
 // engine is the engine the review would run under. A re-review keeps the one
@@ -137,9 +161,11 @@ func (m Model) SetExisting(found Existing) Model {
 
 // Reset clears the field, so leaving and returning does not carry a stale URL.
 // The background choice is left alone: a user who runs reviews in the background
-// runs the next one there too.
+// runs the next one there too. The effort belongs to one review, so it goes back
+// to the table's level.
 func (m Model) Reset() Model {
 	m.Input.SetValue("")
+	m.Effort = ""
 	m.Busy = ""
 	m.Existing = nil
 	return m
@@ -191,13 +217,18 @@ func (m Model) Update(message tea.Msg) (Model, tea.Cmd) {
 				m.Background = !m.Background
 			}
 			return m, nil
+		case "ctrl+e":
+			if m.CanEffort() {
+				m = m.nextEffort()
+			}
+			return m, nil
 		case "enter":
 			ref, err := m.ref()
 			if err != nil {
 				return m, nil
 			}
 			m.Busy = "resolving"
-			return m, msg.Send(msg.StartReview{Input: ref.String(), Engine: m.Engine, Background: m.background()})
+			return m, msg.Send(msg.StartReview{Input: ref.String(), Engine: m.Engine, Background: m.background(), Effort: m.effort()})
 		}
 	}
 
@@ -223,6 +254,11 @@ func (m Model) choose(key tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.Background = !m.Background
 		}
 		return m, nil
+	case "ctrl+e":
+		if found.RecordID == "" && m.CanEffort() {
+			m = m.nextEffort()
+		}
+		return m, nil
 	case "v":
 		if !found.CanAsk() {
 			return m, nil
@@ -245,7 +281,15 @@ func (m Model) choose(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		Background: m.background() && intent != review.IntentAsk,
 		Intent:     string(intent),
 		RecordID:   found.RecordID,
+		Effort:     m.effort(),
 	})
+}
+
+// nextEffort moves the override to the next level. After the last level it goes
+// back to the table's.
+func (m Model) nextEffort() Model {
+	m.Effort = choice.Next(append([]string{""}, m.Efforts...), m.Effort)
+	return m
 }
 
 // ref is the pull request the input names. The screen sends it resolved,
@@ -277,10 +321,19 @@ func (m Model) View() string {
 
 	b.WriteString("\n" + m.Styles.Label.Render("Engine") + " " + choice.Line(m.Engines, m.Engine, lipgloss.Style{}, m.Styles.Dim) + "\n")
 	b.WriteString(m.Styles.Label.Render("Run") + " " + m.runLine() + "\n")
+	b.WriteString(m.Styles.Label.Render("Effort") + " " + m.effortLine() + "\n")
 	if m.Busy != "" {
 		b.WriteString("\n" + m.Spinner.Render(m.Busy) + "\n")
 	}
 	return b.String()
+}
+
+// effortLine says the level the review runs at.
+func (m Model) effortLine() string {
+	if !m.CanEffort() {
+		return m.Styles.Dim.Render(m.engine() + " takes no effort from docket")
+	}
+	return cmp.Or(m.Effort, "by config") + " " + m.Styles.Dim.Render("· ctrl+e to change")
 }
 
 func (m Model) existingView(found Existing) string {
@@ -301,8 +354,15 @@ func (m Model) existingView(found Existing) string {
 	b.WriteString("\n" + strings.Join(choices, " · ") + "\n")
 	b.WriteString("\n" + m.Styles.Label.Render("Engine") + " " + m.engine() + "\n")
 	b.WriteString(m.Styles.Label.Render("Run") + " " + m.runLine() + "\n")
+	// A re-review takes its level from config.toml.
+	if found.RecordID == "" {
+		b.WriteString(m.Styles.Label.Render("Effort") + " " + m.effortLine() + "\n")
+	}
 	if found.CanAsk() && m.background() {
 		b.WriteString(m.Styles.Dim.Render("open runs in this terminal") + "\n")
+	}
+	if found.CanAsk() && m.effort() != "" {
+		b.WriteString(m.Styles.Dim.Render("open runs at the ask level from config.toml") + "\n")
 	}
 	if m.Busy != "" {
 		b.WriteString("\n" + m.Spinner.Render(m.Busy) + "\n")

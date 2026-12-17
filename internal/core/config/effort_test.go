@@ -1,0 +1,104 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func loadBody(t *testing.T, body string) (Config, string, error) {
+	t.Helper()
+	isolate(t, "")
+	path := writeBody(t, body)
+	cfg, err := Load(path)
+	return cfg, path, err
+}
+
+func TestLoadReadsTheEffortTable(t *testing.T) {
+	cfg, _, err := loadBody(t, "[effort]\nreview = \"xhigh\"\nown_pr = \"high\"\nask = \"medium\"\n")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if want := (Effort{Review: "xhigh", OwnPR: "high", Ask: "medium"}); cfg.Effort != want {
+		t.Errorf("effort = %+v, want %+v", cfg.Effort, want)
+	}
+}
+
+func TestLoadAcceptsEveryLevelAndAnEmptyOne(t *testing.T) {
+	for _, level := range append([]string{""}, EffortLevels...) {
+		if _, _, err := loadBody(t, "[effort]\nreview = \""+level+"\"\n"); err != nil {
+			t.Errorf("Load refused effort.review = %q: %v", level, err)
+		}
+	}
+}
+
+func TestLoadWithNoEffortTablePassesNoLevel(t *testing.T) {
+	cfg, _, err := loadBody(t, "default_run = \"terminal\"\n")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Effort != (Effort{}) {
+		t.Errorf("effort = %+v, want every level empty", cfg.Effort)
+	}
+}
+
+func TestLoadRefusesAnEffortLevelClaudeDoesNotAccept(t *testing.T) {
+	for _, key := range []string{"review", "own_pr", "ask"} {
+		_, path, err := loadBody(t, "[effort]\n"+key+" = \"High\"\n")
+
+		if err == nil {
+			t.Fatalf("Load accepted effort.%s = \"High\"", key)
+		}
+		if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "effort."+key) || !strings.Contains(err.Error(), "High") {
+			t.Errorf("error = %q, want it to name the file, effort.%s, and the value", err, key)
+		}
+	}
+}
+
+func TestParseRefusesAnEffortKeySetTwiceInDifferentCase(t *testing.T) {
+	isolate(t, "")
+
+	_, err := Parse("config.toml", []byte("[effort]\nreview = \"low\"\nReview = \"max\"\n"))
+
+	if err == nil || !strings.Contains(err.Error(), "Review and review") {
+		t.Errorf("Parse = %v, want a refusal that names both spellings", err)
+	}
+}
+
+func TestForReviewPicksTheLevelByKind(t *testing.T) {
+	full := Effort{Review: "xhigh", OwnPR: "high", Ask: "medium"}
+	for _, tc := range []struct {
+		name     string
+		effort   Effort
+		ownPR    bool
+		override string
+		want     string
+	}{
+		{"someone else's", full, false, "", "xhigh"},
+		{"your own", full, true, "", "high"},
+		{"your own with no own_pr falls back to review", Effort{Review: "xhigh"}, true, "", "xhigh"},
+		{"someone else's with only own_pr", Effort{OwnPR: "high"}, false, "", ""},
+		{"nothing set", Effort{}, true, "", ""},
+		{"ask never applies to a review", Effort{Ask: "low"}, false, "", ""},
+		{"the override wins", full, false, "low", "low"},
+		{"the override wins on your own", full, true, "max", "max"},
+		{"the override with nothing set", Effort{}, false, "medium", "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.effort.ForReview(tc.ownPR, tc.override); got != tc.want {
+				t.Errorf("ForReview(%v, %q) = %q, want %q", tc.ownPR, tc.override, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReloadedTakesTheEffortTable(t *testing.T) {
+	running := Config{Effort: Effort{Review: "low"}}
+
+	got := running.Reloaded(Config{Effort: Effort{Review: "max", Ask: "medium"}})
+
+	if want := (Effort{Review: "max", Ask: "medium"}); got.Effort != want {
+		t.Errorf("effort = %+v, want %+v", got.Effort, want)
+	}
+}

@@ -194,7 +194,7 @@ func TestARereviewNamesTheRecordAndItsEngine(t *testing.T) {
 // A codex record runs its re-review in the terminal. The next review typed on
 // the screen still runs in the background that the user chose.
 func TestARereviewOfACodexRecordKeepsTheBackgroundChoice(t *testing.T) {
-	m := New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, "claude", "", true).SetExisting(Existing{
+	m := New(Styles{}, []string{"claude", "codex"}, []string{"claude"}, levels, []string{"claude"}, "claude", "", true).SetExisting(Existing{
 		Ref:      "haacked/docket#4",
 		Engine:   "codex",
 		RecordID: "rec-4",

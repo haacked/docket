@@ -114,6 +114,8 @@ func New(svc *session.Service, cfg config.Config, initialInput string, dryRun bo
 			newreview.Styles{Label: s.Label, Dim: s.Dim, Err: s.Err},
 			engine.Names(),
 			engine.BackgroundNames(),
+			config.EffortLevels,
+			engine.EffortNames(),
 			cfg.DefaultEngine,
 			cfg.DefaultRepo,
 			cfg.RunsInBackground(),
@@ -1336,7 +1338,7 @@ func (a App) startBatch(checked batchCheckedMsg) tea.Cmd {
 // startOne returns the record it started. When a start fails after Prepare wrote
 // the record, it returns that record too.
 func startOne(ctx context.Context, svc *session.Service, ref pr.Ref, engineName string, intent review.Intent) (review.Record, error) {
-	rec, _, err := svc.Prepare(ctx, ref, engineName, review.ModeBackground, intent)
+	rec, _, err := svc.Prepare(ctx, ref, engineName, review.ModeBackground, intent, "")
 	if err != nil {
 		return rec, fmt.Errorf("%s: %w", ref, err)
 	}
@@ -1436,7 +1438,7 @@ func (a App) explainBatch(checked batchCheckedMsg) tea.Cmd {
 // explainOne returns the line a dry run reports for one pull request, and the
 // error that would stop its review from starting.
 func explainOne(svc *session.Service, ref pr.Ref, engineName string, intent review.Intent) (string, error) {
-	plan, spec, err := svc.Explain(context.Background(), ref, engineName, review.ModeBackground, intent)
+	plan, spec, err := svc.Explain(context.Background(), ref, engineName, review.ModeBackground, intent, "")
 	if err != nil {
 		return fmt.Sprintf("%s: %v", ref, err), err
 	}
@@ -1463,7 +1465,7 @@ func (a App) regroup() App {
 func (a App) startReview(start msg.StartReview) (tea.Model, tea.Cmd) {
 	intent, mode := review.Intent(start.Intent), modeFor(start.Background)
 	if start.RecordID == "" {
-		return a, a.prepare(start.Input, start.Engine, mode, intent)
+		return a, a.prepare(start.Input, start.Engine, mode, intent, start.Effort)
 	}
 	rec, ok := a.record(start.RecordID)
 	if !ok {
@@ -1480,7 +1482,7 @@ func (a App) startReview(start msg.StartReview) (tea.Model, tea.Cmd) {
 // it first reads what review is already there. That read writes nothing, so a
 // dry run does it too and shows the same choice. A dry run then stops at the
 // command that would run.
-func (a App) prepare(input, engineName string, mode review.Mode, intent review.Intent) tea.Cmd {
+func (a App) prepare(input, engineName string, mode review.Mode, intent review.Intent, effort string) tea.Cmd {
 	svc, dryRun := a.svc, a.dryRun
 	return func() tea.Msg {
 		ctx := context.Background()
@@ -1502,7 +1504,7 @@ func (a App) prepare(input, engineName string, mode review.Mode, intent review.I
 		}
 
 		if dryRun {
-			plan, spec, err := svc.Explain(ctx, ref, engineName, mode, intent)
+			plan, spec, err := svc.Explain(ctx, ref, engineName, mode, intent, effort)
 			if err != nil {
 				return errMsg{err: err}
 			}
@@ -1515,7 +1517,7 @@ func (a App) prepare(input, engineName string, mode review.Mode, intent review.I
 		if err := checkEngine(engineName); err != nil {
 			return errMsg{err: err}
 		}
-		rec, plan, err := svc.Prepare(ctx, ref, engineName, mode, intent)
+		rec, plan, err := svc.Prepare(ctx, ref, engineName, mode, intent, effort)
 		if err != nil {
 			return errMsg{err: err}
 		}

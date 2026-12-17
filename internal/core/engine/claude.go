@@ -19,11 +19,11 @@ func (Claude) Binary() string { return "claude" }
 func (Claude) NewSessionID() string { return uuid.NewString() }
 
 func (Claude) Start(rec review.Record, paths Paths) exec.CommandSpec {
-	return claudeSpec(paths, rec.Dir, rec.SessionID, "/review-code "+reviewArgs(rec))
+	return claudeSpec(paths, rec, rec.SessionID, "/review-code "+reviewArgs(rec))
 }
 
 func (Claude) Ask(rec review.Record, paths Paths) exec.CommandSpec {
-	return claudeSpec(paths, rec.Dir, rec.AskSessionID, askPrompt(rec))
+	return claudeSpec(paths, rec, rec.AskSessionID, askPrompt(rec))
 }
 
 // userSettings keeps a session from loading the settings in its working
@@ -36,19 +36,30 @@ func (Claude) Ask(rec review.Record, paths Paths) exec.CommandSpec {
 // names only user (verified on 2.1.348).
 var userSettings = []string{"--setting-sources", "user", "--settings", `{"remoteControlAtStartup":false}`}
 
-func claudeSpec(paths Paths, dir, sessionID, prompt string) exec.CommandSpec {
-	args := slices.Clone(userSettings)
+// sessionFlags are the flags every launch of rec's session passes: the user's
+// settings and the record's effort. claude does not keep --effort across
+// --resume, so a resume passes it again.
+func sessionFlags(rec review.Record) []string {
+	flags := slices.Clone(userSettings)
+	if rec.Effort != "" {
+		flags = append(flags, "--effort", rec.Effort)
+	}
+	return flags
+}
+
+func claudeSpec(paths Paths, rec review.Record, sessionID, prompt string) exec.CommandSpec {
+	args := sessionFlags(rec)
 	if sessionID != "" {
 		args = append(args, "--session-id", sessionID)
 	}
-	return claudeCommand(paths, dir, append(args, prompt)...)
+	return claudeCommand(paths, rec.Dir, append(args, prompt)...)
 }
 
 func (Claude) Resume(rec review.Record, paths Paths) (exec.CommandSpec, bool) {
 	if rec.SessionID == "" {
 		return exec.CommandSpec{}, false
 	}
-	return claudeCommand(paths, rec.Dir, append([]string{"--resume", rec.SessionID}, userSettings...)...), true
+	return claudeCommand(paths, rec.Dir, append([]string{"--resume", rec.SessionID}, sessionFlags(rec)...)...), true
 }
 
 // claudeConfigDir is the variable that picks claude's account.

@@ -379,7 +379,7 @@ func TestAFreshStartMovesARecordWhoseAccountIsStillAtItsLimit(t *testing.T) {
 func TestExplainWritesNoClear(t *testing.T) {
 	for name, explain := range map[string]func(t *testing.T, l live, rec review.Record) string{
 		"Explain": func(t *testing.T, l live, _ review.Record) string {
-			_, spec, err := l.svc.Explain(context.Background(), pr.Ref{Org: "haacked", Repo: "docket", Number: 8}, "claude", review.ModeBackground, review.IntentReview)
+			_, spec, err := l.svc.Explain(context.Background(), pr.Ref{Org: "haacked", Repo: "docket", Number: 8}, "claude", review.ModeBackground, review.IntentReview, "")
 			if err != nil {
 				t.Fatalf("Explain: %v", err)
 			}
@@ -407,7 +407,7 @@ func TestExplainWritesNoClear(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := liveRotation(t)
-			rec, _, err := l.svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+			rec, _, err := l.svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview, "")
 			if err != nil {
 				t.Fatalf("Prepare: %v", err)
 			}
@@ -473,7 +473,7 @@ func TestEveryFreshStartRecordsTheClear(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := liveRotation(t)
-			rec, _, err := l.svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview)
+			rec, _, err := l.svc.Prepare(context.Background(), unlisted, "claude", review.ModeBackground, review.IntentReview, "")
 			if err != nil {
 				t.Fatalf("Prepare: %v", err)
 			}
@@ -833,7 +833,7 @@ func TestACodexSessionClearsNothing(t *testing.T) {
 		l.usage.readings[l.primary] = underLimits
 		before := logBytes(t, l.svc)
 
-		if _, _, err := l.svc.Prepare(context.Background(), unlisted, "codex", review.ModeInteractive, review.IntentReview); err != nil {
+		if _, _, err := l.svc.Prepare(context.Background(), unlisted, "codex", review.ModeInteractive, review.IntentReview, ""); err != nil {
 			t.Fatalf("Prepare(codex): %v", err)
 		}
 

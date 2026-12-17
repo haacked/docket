@@ -52,6 +52,7 @@ func TestFoldClearsFieldsASnapshotZeroes(t *testing.T) {
 		AskStartedAt:    submitted.Add(-time.Minute),
 		PRState:         review.PRMerged,
 		ClaudeConfigDir: "/Users/me/.claude-automation",
+		Effort:          "xhigh",
 	}
 
 	cleared := review.Record{ID: "rec-1", State: review.StateReviewing}

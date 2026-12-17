@@ -57,6 +57,7 @@ var (
 		{Key: "enter", Short: "start", Long: "start the review"},
 		{Key: "tab", Short: "engine", Long: "change the engine"},
 		{Key: "ctrl+b", Short: "background", Long: "toggle background vs. this terminal"},
+		{Key: "ctrl+e", Short: "effort", Long: "cycle claude's effort for this review: by config, then low to max"},
 		{Key: "v/a/o", Long: "when a review exists: open, append, or overwrite"},
 		{Key: "esc", Short: "back", Long: "back to the dashboard"},
 	}
