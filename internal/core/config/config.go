@@ -311,13 +311,10 @@ func checkEffortKeys(path string, undecoded []toml.Key) error {
 // checkEffort refuses an [effort] level that claude would reject when the
 // session launches.
 func checkEffort(path string, e Effort) error {
-	for _, key := range []struct{ name, level string }{
-		{"review", e.Review},
-		{"own_pr", e.OwnPR},
-		{"ask", e.Ask},
-	} {
-		if err := CheckEffort(key.level); err != nil {
-			return fmt.Errorf("%s: effort.%s: %w", path, key.name, err)
+	v := reflect.ValueOf(e)
+	for i := range v.NumField() {
+		if err := CheckEffort(v.Field(i).String()); err != nil {
+			return fmt.Errorf("%s: effort.%s: %w", path, tomlKey(v.Type().Field(i)), err)
 		}
 	}
 	return nil
@@ -462,11 +459,20 @@ var (
 func tomlKeys(t reflect.Type) []string {
 	var keys []string
 	for i := range t.NumField() {
-		if key, _, _ := strings.Cut(t.Field(i).Tag.Get("toml"), ","); key != "" && key != "-" {
+		if key := tomlKey(t.Field(i)); key != "" {
 			keys = append(keys, key)
 		}
 	}
 	return keys
+}
+
+// tomlKey is the config.toml key of f, or "" when f has none.
+func tomlKey(f reflect.StructField) string {
+	key, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+	if key == "-" {
+		return ""
+	}
+	return key
 }
 
 // deleteKey removes every key of values that matches name without regard to
