@@ -31,10 +31,9 @@ func (Claude) Ask(rec review.Record, paths Paths) exec.CommandSpec {
 // pull request's own repository, so its author controls those settings.
 //
 // It also turns off Remote Control, which the user's settings may start in every
-// session. A review session has no use for it. The bridge also prints a warning
-// on the terminal for a tier-2 clone, because the clone has no origin/HEAD.
-// claude still applies --settings when --setting-sources names only user
-// (verified on 2.1.348).
+// session. Its bridge prints a warning on the terminal in a tier-2 clone, which
+// has no origin/HEAD. claude still applies --settings when --setting-sources
+// names only user (verified on 2.1.348).
 var userSettings = []string{"--setting-sources", "user", "--settings", `{"remoteControlAtStartup":false}`}
 
 func claudeSpec(paths Paths, dir, sessionID, prompt string) exec.CommandSpec {
