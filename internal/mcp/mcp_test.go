@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/haacked/docket/internal/core/clone"
@@ -184,13 +185,19 @@ func (f *fixture) call(t *testing.T, name string, args map[string]any) *sdk.Call
 }
 
 // start calls start_review for the pull request with any further arguments.
-// useAccount points config.toml at a claude account of its own and returns that
-// account's directory.
-func (f *fixture) useAccount(t *testing.T) string {
+// useAccount points config.toml at a claude account of its own, in a directory
+// with the given name, and returns that directory.
+func (f *fixture) useAccount(t *testing.T, name string) string {
 	t.Helper()
-	account := t.TempDir()
-	body := "github_user = \"" + me + "\"\nclaude_config_dir = \"" + account + "\"\n"
-	if err := os.WriteFile(f.svc.Paths.Config, []byte(body), 0o644); err != nil {
+	account := filepath.Join(t.TempDir(), name)
+	if err := os.Mkdir(account, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body, err := toml.Marshal(map[string]string{"github_user": me, config.KeyClaudeConfigDir: account})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.svc.Paths.Config, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return account
@@ -893,7 +900,7 @@ func TestSubmitReviewRejectsAnEventGitHubDoesNotTake(t *testing.T) {
 // it runs.
 func TestAToolCallReadsAnEditToConfigFirst(t *testing.T) {
 	f := newFixture(t)
-	account := f.useAccount(t)
+	account := f.useAccount(t, "account")
 
 	f.started(t)
 
@@ -906,14 +913,22 @@ func TestAToolCallReadsAnEditToConfigFirst(t *testing.T) {
 // claude records trust in each account's own config, so the command the refusal
 // names has to run under the record's account.
 func TestStartReviewNamesTheTrustCommandUnderTheRecordsAccount(t *testing.T) {
-	f := newFixture(t)
-	account := f.useAccount(t)
-	f.launchFails("Workspace not trusted. Run `claude` in /x once and accept the trust prompt, then retry.\n")
+	for _, name := range []string{"account", "an account", "it's", `back\slash`, `quo"te`} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			account := f.useAccount(t, name)
+			f.launchFails("Workspace not trusted. Run `claude` in /x once and accept the trust prompt, then retry.\n")
 
-	res := f.start(t, nil)
+			res := f.start(t, nil)
 
-	// The command quotes a path that holds a space, so the path is its own piece.
-	refused(t, res, "`env CLAUDE_CONFIG_DIR=", account, " claude --setting-sources user ")
+			want := exec.CommandSpec{
+				Path: "claude",
+				Args: []string{"--setting-sources", "user"},
+				Set:  []string{"CLAUDE_CONFIG_DIR=" + account},
+			}.Shell()
+			refused(t, res, "`"+want+" ")
+		})
+	}
 }
 
 func TestAToolCallKeepsTheOldSettingsWhenConfigDoesNotLoad(t *testing.T) {

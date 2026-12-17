@@ -142,7 +142,7 @@ func TestShellRunsAProgramWhoseNameLooksLikeShellSyntax(t *testing.T) {
 			}
 			cmd := osexec.Command("/bin/sh", "-c", CommandSpec{Path: path}.Shell())
 			cmd.Dir = dir
-			cmd.Env = []string{"PATH=" + dir}
+			cmd.Env = []string{"PATH=."}
 			out, err := cmd.CombinedOutput()
 			if err != nil || string(out) != "ran\n" {
 				t.Errorf("sh -c %s printed %q (%v), want the program to run", CommandSpec{Path: path}.Shell(), out, err)
