@@ -9,8 +9,6 @@ import (
 	"github.com/haacked/docket/internal/core/config"
 )
 
-var levels = config.EffortLevels
-
 // ctrlE is the key that cycles the review's effort.
 var ctrlE = tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}
 
@@ -20,7 +18,7 @@ func TestCtrlECyclesTheEffortAndWrapsBackToTheConfig(t *testing.T) {
 		t.Fatalf("effort = %q, want the screen to start on the config's level", m.Effort)
 	}
 
-	for _, want := range append(levels, "") {
+	for _, want := range append(config.EffortLevels, "") {
 		m, _ = m.Update(ctrlE)
 		if m.Effort != want {
 			t.Fatalf("effort = %q, want %q", m.Effort, want)

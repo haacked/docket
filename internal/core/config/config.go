@@ -251,14 +251,15 @@ func Parse(path string, data []byte) (Config, error) {
 	if err := checkKeyCase(path, values); err != nil {
 		return cfg, err
 	}
-	if err := checkEffortKeys(path, values); err != nil {
-		return cfg, err
-	}
-	if err := toml.Unmarshal(data, &cfg); err != nil {
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
 	}
-	// This runs right after unmarshal, before expand fills in a default.
-	// Unmarshal leaves an omitted key at the literal's default, so it always
+	if err := checkEffortKeys(path, md.Undecoded()); err != nil {
+		return cfg, err
+	}
+	// This runs right after decoding, before expand fills in a default.
+	// Decoding leaves an omitted key at the literal's default, so it always
 	// passes here. An explicit empty string overwrites that default, so it
 	// fails here.
 	if cfg.DefaultRun != RunBackground && cfg.DefaultRun != RunTerminal {
@@ -290,18 +291,12 @@ func checkKeyCase(path string, values map[string]any) error {
 // checkEffortKeys refuses a key in the [effort] table that names no field of
 // Effort. TOML puts every key below a table header into that table, so a
 // top-level key such as teams written below [effort] would otherwise be dropped
-// without an error.
-func checkEffortKeys(path string, values map[string]any) error {
+// without an error. It ignores a top-level key that names no field.
+func checkEffortKeys(path string, undecoded []toml.Key) error {
 	var unknown []string
-	for _, key := range matching(values, "effort") {
-		table, ok := values[key].(map[string]any)
-		if !ok {
-			continue
-		}
-		for name := range table {
-			if !slices.ContainsFunc(effortKeys, func(field string) bool { return strings.EqualFold(name, field) }) {
-				unknown = append(unknown, key+"."+name)
-			}
+	for _, key := range undecoded {
+		if len(key) == 2 && strings.EqualFold(key[0], "effort") {
+			unknown = append(unknown, key.String())
 		}
 	}
 	if len(unknown) == 0 {
