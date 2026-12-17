@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/haacked/docket/internal/core/clone"
@@ -184,6 +185,24 @@ func (f *fixture) call(t *testing.T, name string, args map[string]any) *sdk.Call
 }
 
 // start calls start_review for the pull request with any further arguments.
+// useAccount points config.toml at a claude account of its own, in a directory
+// with the given name, and returns that directory.
+func (f *fixture) useAccount(t *testing.T, name string) string {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), name)
+	if err := os.Mkdir(account, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body, err := toml.Marshal(map[string]string{"github_user": me, config.KeyClaudeConfigDir: account})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.svc.Paths.Config, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return account
+}
+
 func (f *fixture) start(t *testing.T, args map[string]any) *sdk.CallToolResult {
 	t.Helper()
 	return f.call(t, "start_review", withPull(args))
@@ -465,7 +484,7 @@ func TestStartReviewExplainsAnUntrustedDirectoryAndStartsItAgainAfterwards(t *te
 	if len(records) != 1 || records[0].State != review.StateNotStarted {
 		t.Fatalf("records = %+v, want one that did not start", records)
 	}
-	refused(t, res, records[0].Dir, "accept its trust prompt", "claude --setting-sources user /exit", "enter on the review's row")
+	refused(t, res, records[0].Dir, "accept its trust prompt", "`env -u CLAUDE_CONFIG_DIR claude --setting-sources user --settings '{\"remoteControlAtStartup\":false}' /exit`", "enter on the review's row")
 	omits(t, res, "press x")
 
 	delete(f.runner.Errs, "--bg")
@@ -881,17 +900,34 @@ func TestSubmitReviewRejectsAnEventGitHubDoesNotTake(t *testing.T) {
 // it runs.
 func TestAToolCallReadsAnEditToConfigFirst(t *testing.T) {
 	f := newFixture(t)
-	account := t.TempDir()
-	body := "github_user = \"" + me + "\"\nclaude_config_dir = \"" + account + "\"\n"
-	if err := os.WriteFile(f.svc.Paths.Config, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	account := f.useAccount(t, "account")
 
 	f.started(t)
 
 	records := f.records(t)
 	if len(records) != 1 || records[0].ClaudeConfigDir != account {
 		t.Errorf("records = %+v, want one under the account config.toml names now", records)
+	}
+}
+
+// claude records trust in each account's own config, so the command the refusal
+// names has to run under the record's account.
+func TestStartReviewNamesTheTrustCommandUnderTheRecordsAccount(t *testing.T) {
+	for _, name := range []string{"account", "an account", "it's", `back\slash`, `quo"te`} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			account := f.useAccount(t, name)
+			f.launchFails("Workspace not trusted. Run `claude` in /x once and accept the trust prompt, then retry.\n")
+
+			res := f.start(t, nil)
+
+			want := exec.CommandSpec{
+				Path: "claude",
+				Args: []string{"--setting-sources", "user"},
+				Set:  []string{"CLAUDE_CONFIG_DIR=" + account},
+			}.Shell()
+			refused(t, res, "`"+want+" ")
+		})
 	}
 }
 

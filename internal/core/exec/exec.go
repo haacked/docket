@@ -27,33 +27,58 @@ type CommandSpec struct {
 }
 
 func (s CommandSpec) String() string {
-	var b strings.Builder
-	if s.Dir != "" {
-		fmt.Fprintf(&b, "[%s] ", s.Dir)
+	if s.Dir == "" {
+		return s.Shell()
 	}
+	return fmt.Sprintf("[%s] %s", s.Dir, s.Shell())
+}
+
+// Shell is the command as a line a shell runs, without the directory that
+// String puts in brackets.
+func (s CommandSpec) Shell() string {
+	var b strings.Builder
 	if len(s.Unset) > 0 || len(s.Set) > 0 {
 		b.WriteString("env")
 		for _, name := range s.Unset {
-			fmt.Fprintf(&b, " -u %s", name)
+			fmt.Fprintf(&b, " -u %s", quote(name))
 		}
 		for _, kv := range s.Set {
 			name, value, _ := strings.Cut(kv, "=")
-			fmt.Fprintf(&b, " %s=%s", name, quote(value))
+			fmt.Fprintf(&b, " %s=%s", quote(name), quote(value))
 		}
 		b.WriteByte(' ')
 	}
-	b.WriteString(s.Path)
+	b.WriteString(quoteCommand(s.Path))
 	for _, arg := range s.Args {
 		fmt.Fprintf(&b, " %s", quote(arg))
 	}
 	return b.String()
 }
 
+// quoteCommand returns path as the word a shell runs as a program. A shell reads
+// a reserved word or a NAME=value word in that position as syntax, so such a
+// path is quoted even when quote would leave it bare.
+func quoteCommand(path string) string {
+	if strings.Contains(path, "=") || slices.Contains(reservedWords, path) {
+		return singleQuote(path)
+	}
+	return quote(path)
+}
+
+var reservedWords = []string{"case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "select", "then", "time", "until", "while"}
+
+// quote returns arg as one shell word. A shell reads every byte of bare as
+// itself, so only a word made of those bytes prints without quotes.
 func quote(arg string) string {
-	if arg != "" && !strings.ContainsAny(arg, " \t\"'$") {
+	const bare = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-"
+	if arg != "" && strings.Trim(arg, bare) == "" {
 		return arg
 	}
-	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	return singleQuote(arg)
+}
+
+func singleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Env returns the environment for the spec: the given environment minus the

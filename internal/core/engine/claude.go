@@ -29,7 +29,12 @@ func (Claude) Ask(rec review.Record, paths Paths) exec.CommandSpec {
 // userSettings keeps a session from loading the settings in its working
 // directory, which include the hooks the session runs. A tier-2 clone is the
 // pull request's own repository, so its author controls those settings.
-var userSettings = []string{"--setting-sources", "user"}
+//
+// It also turns off Remote Control, which the user's settings may start in every
+// session. Its bridge prints a warning on the terminal in a tier-2 clone, which
+// has no origin/HEAD. claude still applies --settings when --setting-sources
+// names only user (verified on 2.1.348).
+var userSettings = []string{"--setting-sources", "user", "--settings", `{"remoteControlAtStartup":false}`}
 
 func claudeSpec(paths Paths, dir, sessionID, prompt string) exec.CommandSpec {
 	args := slices.Clone(userSettings)

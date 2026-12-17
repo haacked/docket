@@ -2,6 +2,9 @@ package exec
 
 import (
 	"context"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +23,19 @@ func TestStringShowsDirectoryScrubbedEnvironmentAndQuoting(t *testing.T) {
 	want := "[/tmp/x] env -u CLAUDECODE -u CLAUDE_CONFIG_DIR codex -C /tmp/x '$review-code https://example.com/pull/1 --draft'"
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// A user pastes Shell into a shell, so it leaves out the bracketed directory.
+func TestShellIsStringWithoutTheDirectory(t *testing.T) {
+	spec := CommandSpec{Path: "claude", Args: []string{"--settings", `{"a":false}`}, Dir: "/tmp/x", Unset: []string{"CLAUDE_CONFIG_DIR"}}
+
+	want := `env -u CLAUDE_CONFIG_DIR claude --settings '{"a":false}'`
+	if got := spec.Shell(); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := spec.String(); got != "[/tmp/x] "+want {
+		t.Errorf("String() = %s, want the directory in brackets before %s", got, want)
 	}
 }
 
@@ -46,6 +62,106 @@ func TestStringQuotesAnAssignedValue(t *testing.T) {
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
+}
+
+// A user pastes Shell into a shell. Each word has to reach the program as the
+// spec holds it.
+func TestShellWordsReachTheProgramUnchanged(t *testing.T) {
+	tests := []struct {
+		name string
+		word string
+		want string
+	}{
+		{"a plain path", "/Users/me/.claude-automation", "/Users/me/.claude-automation"},
+		{"every safe punctuation mark", "a_b@c%d+e=f:g,h.i/j-k", "a_b@c%d+e=f:g,h.i/j-k"},
+		{"a flag", "--setting-sources", "--setting-sources"},
+		{"the empty string", "", `''`},
+		{"a backslash", `/tmp/Claude\Work`, `'/tmp/Claude\Work'`},
+		{"a trailing backslash", `a\`, `'a\'`},
+		{"a star", "*", `'*'`},
+		{"a question mark", "/tmp/a?", `'/tmp/a?'`},
+		{"brackets", "/tmp/[ab]", `'/tmp/[ab]'`},
+		{"a semicolon", "a;b", `'a;b'`},
+		{"an ampersand", "a&b", `'a&b'`},
+		{"a pipe", "a|b", `'a|b'`},
+		{"a less-than sign", "a<b", `'a<b'`},
+		{"a greater-than sign", "a>b", `'a>b'`},
+		{"parentheses", "a(b)", `'a(b)'`},
+		{"a backtick", "a`id`", "'a`id`'"},
+		{"an exclamation mark", "a!b", `'a!b'`},
+		{"a leading hash", "#a", `'#a'`},
+		{"a leading tilde", "~/x", `'~/x'`},
+		{"braces", "{a,b}", `'{a,b}'`},
+		{"a dollar sign", "$HOME", `'$HOME'`},
+		{"a space", "a b", `'a b'`},
+		{"a tab", "a\tb", "'a\tb'"},
+		{"a newline", "a\nb", "'a\nb'"},
+		{"a double quote", `{"a":false}`, `'{"a":false}'`},
+		{"a single quote", "it's", `'it'\''s'`},
+		{"a letter outside ASCII", "/tmp/é", `'/tmp/é'`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			arg := CommandSpec{Path: "printf", Args: []string{"%s", tt.word}}
+			if got, want := arg.Shell(), "printf %s "+tt.want; got != want {
+				t.Errorf("Shell() = %s, want %s", got, want)
+			}
+			if got := sh(t, arg.Shell()); got != tt.word {
+				t.Errorf("sh passes the argument %q, want %q", got, tt.word)
+			}
+
+			set := CommandSpec{Path: "printenv", Args: []string{"V"}, Set: []string{"V=" + tt.word}}
+			if got, want := set.Shell(), "env V="+tt.want+" printenv V"; got != want {
+				t.Errorf("Shell() = %s, want %s", got, want)
+			}
+			if got := sh(t, set.Shell()); got != tt.word+"\n" {
+				t.Errorf("sh assigns %q, want %q", got, tt.word)
+			}
+
+			// A Path with = is quoted whatever its bytes, because a shell reads it as an assignment.
+			path := tt.want
+			if strings.Contains(tt.word, "=") {
+				path = "'" + tt.word + "'"
+			}
+			words := CommandSpec{Path: tt.word, Unset: []string{tt.word}, Set: []string{tt.word + "=v"}}
+			if got, want := words.Shell(), "env -u "+tt.want+" "+tt.want+"=v "+path; got != want {
+				t.Errorf("Shell() = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// The shell reads a reserved word or an assignment in the command position as
+// syntax, so Shell quotes such a Path even though its bytes are safe.
+func TestShellRunsAProgramWhoseNameLooksLikeShellSyntax(t *testing.T) {
+	for _, path := range []string{"claude", "if", "done", "time", "A=b", "it's=b"} {
+		t.Run(path, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, path), []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := osexec.Command("/bin/sh", "-c", CommandSpec{Path: path}.Shell())
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=."}
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != "ran\n" {
+				t.Errorf("sh -c %s printed %q (%v), want the program to run", CommandSpec{Path: path}.Shell(), out, err)
+			}
+		})
+	}
+}
+
+func sh(t *testing.T, line string) string {
+	t.Helper()
+	// A word that the line fails to quote can redirect output into a file, so the
+	// shell runs in a directory the test throws away.
+	cmd := osexec.Command("/bin/sh", "-c", line)
+	cmd.Dir = t.TempDir()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("sh -c %s: %v", line, err)
+	}
+	return string(out)
 }
 
 func TestStringWithNothingToChangeInTheEnvironmentHasNoEnvPrefix(t *testing.T) {

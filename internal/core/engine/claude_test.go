@@ -58,15 +58,16 @@ func TestResumeReopensTheStoredSession(t *testing.T) {
 	if !ok {
 		t.Fatal("Resume refused a record with a session id")
 	}
-	if want := "[/tmp/clone] env -u CLAUDE_CONFIG_DIR claude --resume 1ce5f0ad-0000-4000-8000-000000000001 --setting-sources user"; spec.String() != want {
+	if want := "[/tmp/clone] env -u CLAUDE_CONFIG_DIR claude --resume 1ce5f0ad-0000-4000-8000-000000000001 --setting-sources user --settings '{\"remoteControlAtStartup\":false}'"; spec.String() != want {
 		t.Errorf("got  %s\nwant %s", spec, want)
 	}
 }
 
 // A tier-2 clone is the pull request's own repository. Its settings would run
-// the hooks its author committed. attach joins a session that already loaded
-// its settings, so it carries no flag.
-func TestEverySessionLoadsOnlyTheUsersSettings(t *testing.T) {
+// the hooks its author committed. The user's settings may start Remote Control,
+// which a review session does not need. attach joins a session that already
+// loaded its settings, so it carries no flag.
+func TestEverySessionLoadsOnlyTheUsersSettingsWithRemoteControlOff(t *testing.T) {
 	rec := record()
 	resume, _ := Claude{}.Resume(rec, Paths{})
 	for name, spec := range map[string]exec.CommandSpec{
@@ -76,11 +77,21 @@ func TestEverySessionLoadsOnlyTheUsersSettings(t *testing.T) {
 		"background": Claude{}.StartBackground(rec, Paths{}),
 		"trust":      Claude{}.TrustSpec(rec.Dir, Paths{}),
 	} {
-		i := slices.Index(spec.Args, "--setting-sources")
-		if i < 0 || i+1 >= len(spec.Args) || spec.Args[i+1] != "user" {
+		if flagValue(spec, "--setting-sources") != "user" {
 			t.Errorf("%s command %s loads the working directory's settings", name, spec)
 		}
+		if flagValue(spec, "--settings") != `{"remoteControlAtStartup":false}` {
+			t.Errorf("%s command %s leaves Remote Control to the user's settings", name, spec)
+		}
 	}
+}
+
+func flagValue(spec exec.CommandSpec, flag string) string {
+	i := slices.Index(spec.Args, flag)
+	if i < 0 || i+1 >= len(spec.Args) {
+		return ""
+	}
+	return spec.Args[i+1]
 }
 
 func TestResumeRefusesARecordWithNoSession(t *testing.T) {

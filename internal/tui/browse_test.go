@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,8 +58,8 @@ func TestOpeningOnGitHubRunsTheOpenerAndStaysOnTheScreen(t *testing.T) {
 			if !strings.Contains(a.status, tc.url) {
 				t.Errorf("status = %q, want it to name %s", a.status, tc.url)
 			}
-			if lines := runner.Lines(); len(lines) != 1 || !strings.HasSuffix(lines[0], " "+tc.url) {
-				t.Errorf("ran %q, want one command opening %s", lines, tc.url)
+			if calls := runner.Calls; len(calls) != 1 || !slices.Equal(calls[0].Args, []string{tc.url}) {
+				t.Errorf("ran %q, want one command opening %s", runner.Lines(), tc.url)
 			}
 		})
 	}
