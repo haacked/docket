@@ -18,7 +18,6 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/haacked/docket/internal/core/engine"
-	"github.com/haacked/docket/internal/core/exec"
 	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/review"
 	"github.com/haacked/docket/internal/core/session"
@@ -311,7 +310,10 @@ func (s *server) trustAdvice(rec review.Record) string {
 	if err != nil {
 		return "Have the user " + row
 	}
-	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", exec.CommandSpec{Path: spec.Path, Args: spec.Args}, row)
+	// The command keeps the record's CLAUDE_CONFIG_DIR, because claude records
+	// trust in each account's own config.
+	spec.Dir = ""
+	return fmt.Sprintf("Have the user run `%s` in that directory once and accept its trust prompt, then call start_review again, or %s", spec, row)
 }
 
 // askExisting refuses a start that has to choose what to do with the review that

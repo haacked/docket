@@ -465,7 +465,7 @@ func TestStartReviewExplainsAnUntrustedDirectoryAndStartsItAgainAfterwards(t *te
 	if len(records) != 1 || records[0].State != review.StateNotStarted {
 		t.Fatalf("records = %+v, want one that did not start", records)
 	}
-	refused(t, res, records[0].Dir, "accept its trust prompt", `claude --setting-sources user --settings '{"remoteControlAtStartup":false}' /exit`, "enter on the review's row")
+	refused(t, res, records[0].Dir, "accept its trust prompt", "`env -u CLAUDE_CONFIG_DIR claude --setting-sources user --settings '{\"remoteControlAtStartup\":false}' /exit`", "enter on the review's row")
 	omits(t, res, "press x")
 
 	delete(f.runner.Errs, "--bg")
@@ -893,6 +893,22 @@ func TestAToolCallReadsAnEditToConfigFirst(t *testing.T) {
 	if len(records) != 1 || records[0].ClaudeConfigDir != account {
 		t.Errorf("records = %+v, want one under the account config.toml names now", records)
 	}
+}
+
+// claude records trust in each account's own config, so the command the refusal
+// names has to run under the record's account.
+func TestStartReviewNamesTheTrustCommandUnderTheRecordsAccount(t *testing.T) {
+	f := newFixture(t)
+	account := t.TempDir()
+	body := "github_user = \"" + me + "\"\nclaude_config_dir = \"" + account + "\"\n"
+	if err := os.WriteFile(f.svc.Paths.Config, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.launchFails("Workspace not trusted. Run `claude` in /x once and accept the trust prompt, then retry.\n")
+
+	res := f.start(t, nil)
+
+	refused(t, res, "`env CLAUDE_CONFIG_DIR="+account+" claude --setting-sources user ")
 }
 
 func TestAToolCallKeepsTheOldSettingsWhenConfigDoesNotLoad(t *testing.T) {
