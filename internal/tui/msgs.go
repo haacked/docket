@@ -192,7 +192,10 @@ type rotationLoadedMsg struct {
 // Busy alone.
 type accountUsedMsg struct {
 	use session.AccountUse
-	err error
+	// account is the account the next review runs under, read after a save
+	// that changed config.toml. It is nil otherwise.
+	account *accountMsg
+	err     error
 }
 
 // batchCheckedMsg reports what review each pull request in a batch already has,

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,9 +13,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/BurntSushi/toml"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/haacked/docket/internal/core/account"
 	"github.com/haacked/docket/internal/core/session"
+	"github.com/haacked/docket/internal/core/usage"
 	"github.com/haacked/docket/internal/tui/msg"
 	"github.com/haacked/docket/internal/tui/screens/accounts"
 )
@@ -49,7 +53,13 @@ claude_fallback_config_dirs = ["` + automationDir + `", "~/.claude"]
 // limit records a usage limit on dir that resets in five hours.
 func limit(t *testing.T, svc *session.Service, dir string) time.Time {
 	t.Helper()
-	until := time.Now().Add(5 * time.Hour).Truncate(time.Second)
+	return limitFor(t, svc, dir, 5*time.Hour)
+}
+
+// limitFor records a usage limit on dir that resets after d.
+func limitFor(t *testing.T, svc *session.Service, dir string, d time.Duration) time.Time {
+	t.Helper()
+	until := time.Now().Add(d).Truncate(time.Second)
 	if err := account.Append(svc.Paths.Limits, account.Limit{Account: dir, At: time.Now(), Until: until}); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +97,10 @@ func TestCOnTheDashboardOpensTheAccountsScreen(t *testing.T) {
 func TestOpeningTheAccountsScreenReadsTheRotation(t *testing.T) {
 	a, svc := accountsApp(t, false)
 	until := limit(t, svc, maxDir)
+	profile := `{"oauthAccount":{"emailAddress":"me@home.example","organizationType":"claude_max"}}`
+	if err := os.WriteFile(svc.Config().ClaudeLoginFile(""), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	next, cmd := a.Update(msg.OpenAccounts{})
 	a = next.(App)
@@ -99,10 +113,10 @@ func TestOpeningTheAccountsScreenReadsTheRotation(t *testing.T) {
 	want := []accounts.Row{
 		{Dir: maxDir, Until: until},
 		{Dir: automationDir, Next: true},
-		{Dir: ""},
+		{Dir: "", Label: "me@home.example Max"},
 	}
 	if a.accts.Loading || !slices.EqualFunc(a.accts.Rows, want, func(x, y accounts.Row) bool {
-		return x.Dir == y.Dir && x.Until.Equal(y.Until) && x.Next == y.Next
+		return x.Dir == y.Dir && x.Label == y.Label && x.Until.Equal(y.Until) && x.Next == y.Next
 	}) {
 		t.Errorf("rows = %+v, want %+v", a.accts.Rows, want)
 	}
@@ -126,8 +140,8 @@ func TestEnterMakesTheAccountTheDefaultInConfigToml(t *testing.T) {
 	if head != automationDir || !slices.Equal(fallbacks, []string{maxDir, "~/.claude"}) {
 		t.Errorf("config.toml names %q then %v, want automation then max and the default login", head, fallbacks)
 	}
-	if a.screen != msg.Dashboard {
-		t.Errorf("screen = %v, want the dashboard", a.screen)
+	if a.screen != msg.Dashboard || a.accts.Busy {
+		t.Errorf("screen = %v, busy = %v, want the dashboard and nothing saving", a.screen, a.accts.Busy)
 	}
 	if want := automationDir + " is now the default claude account"; a.status != want {
 		t.Errorf("status = %q, want %q", a.status, want)
@@ -251,5 +265,173 @@ func TestASaveThatAnswersAfterEscKeepsTheScreen(t *testing.T) {
 
 	if got := next.(App).screen; got != msg.Requests {
 		t.Errorf("screen = %v, want the requests screen kept", got)
+	}
+}
+
+func TestASaveAfterARefusedOneShowsItsOwnStatus(t *testing.T) {
+	a, _ := accountsApp(t, false)
+	a = onAccounts(t, a)
+	next, cmd := a.Update(msg.UseAccount{Dir: "/opt/claude-nobody"})
+	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
+
+	next, cmd = next.(App).Update(msg.UseAccount{Dir: automationDir})
+	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
+	a = next.(App)
+
+	if a.err != nil {
+		t.Errorf("err = %v, want the refusal cleared by the save that worked", a.err)
+	}
+	if want := automationDir + " is now the default claude account"; a.status != want {
+		t.Errorf("status = %q, want %q", a.status, want)
+	}
+}
+
+// saveAccount makes dir the default from the accounts screen and returns the
+// root once the save answers.
+func saveAccount(t *testing.T, a App, dir string) App {
+	t.Helper()
+	next, cmd := a.Update(msg.UseAccount{Dir: dir})
+	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
+	return next.(App)
+}
+
+func TestTheStatusNamesTheAccountTheNextReviewRunsUnder(t *testing.T) {
+	a, svc := accountsApp(t, false)
+	limit(t, svc, automationDir)
+	a = onAccounts(t, a)
+
+	a = saveAccount(t, a, automationDir)
+
+	want := automationDir + " is now the default claude account. It is over its usage limit, so new reviews run under " + maxDir + " until it resets"
+	if a.status != want {
+		t.Errorf("status = %q,\nwant %q", a.status, want)
+	}
+}
+
+// When every account is over its limit, the pick is the account that resets
+// first, which can be the new default.
+func TestTheStatusSaysWhenEveryAccountIsOverItsLimit(t *testing.T) {
+	a, svc := accountsApp(t, false)
+	limit(t, svc, maxDir)
+	until := limitFor(t, svc, automationDir, 2*time.Hour)
+	limit(t, svc, "")
+	a = onAccounts(t, a)
+
+	a = saveAccount(t, a, automationDir)
+
+	want := automationDir + " is now the default claude account. It is over its usage limit until " + account.When(until) + ", and so is every other account, so new reviews still run under it"
+	if a.status != want {
+		t.Errorf("status = %q,\nwant %q", a.status, want)
+	}
+}
+
+// freeUsage reads the dirs it holds as under their limits and fails for any
+// other dir.
+type freeUsage map[string]bool
+
+func (f freeUsage) Read(_ context.Context, dir string) (usage.Reading, error) {
+	if !f[dir] {
+		return usage.Reading{}, errors.New("no reading")
+	}
+	return usage.Reading{Limits: []usage.Window{{Kind: "session", Percent: 6}}}, nil
+}
+
+func (f freeUsage) SignedIn(context.Context, string) bool { return false }
+
+// The screen reads no usage for an account after the pick, so its row carries
+// the recorded limit. The save reads the usage once the account leads, and a
+// limit that has lifted does not count.
+func TestTheStatusLeavesOutALimitThatHasLifted(t *testing.T) {
+	a, svc := accountsApp(t, false)
+	svc.Usage = freeUsage{automationDir: true}
+	limit(t, svc, automationDir)
+	a = onAccounts(t, a)
+	if a.accts.Rows[1].Until.IsZero() {
+		t.Fatalf("rows = %+v, want the recorded limit on the automation account", a.accts.Rows)
+	}
+
+	a = saveAccount(t, a, automationDir)
+
+	if want := automationDir + " is now the default claude account"; a.status != want {
+		t.Errorf("status = %q, want %q", a.status, want)
+	}
+}
+
+// With no claude_config_dir, CLAUDE_CONFIG_DIR names the head until a save
+// writes one.
+func TestTheStatusSaysWhenConfigTomlTakesOverTheDefault(t *testing.T) {
+	for _, tc := range []struct {
+		dryRun bool
+		want   string
+	}{
+		{false, automationDir + " is now the default claude account. config.toml names the default from now on, so CLAUDE_CONFIG_DIR no longer picks it"},
+		{true, "Would make " + automationDir + " the default claude account in config.toml. config.toml would name the default from then on, so CLAUDE_CONFIG_DIR would no longer pick it"},
+	} {
+		a, svc := accountsApp(t, tc.dryRun)
+		body := `github_user = "haacked"
+claude_fallback_config_dirs = ["` + maxDir + `", "` + automationDir + `"]
+`
+		if err := os.WriteFile(svc.Paths.Config, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if loaded, err := svc.ReloadConfig(); err != nil || !loaded {
+			t.Fatalf("ReloadConfig = %v, %v", loaded, err)
+		}
+
+		a = saveAccount(t, a, automationDir)
+
+		if a.status != tc.want {
+			t.Errorf("dry run %v: status = %q,\nwant %q", tc.dryRun, a.status, tc.want)
+		}
+	}
+}
+
+func TestTheSpinnerTurnsWhileTheAccountsScreenWorks(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(App) App
+		want  bool
+	}{
+		{"reading the rotation", func(a App) App {
+			a.screen = msg.Accounts
+			a.accts.Loading = true
+			return a
+		}, true},
+		{"saving", func(a App) App {
+			a.screen = msg.Accounts
+			a.accts.Busy = true
+			return a
+		}, true},
+		{"reading the rotation behind the dashboard", func(a App) App {
+			a.accts.Loading = true
+			return a
+		}, false},
+		{"idle", func(a App) App {
+			a.screen = msg.Accounts
+			return a
+		}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cmd := nudge(tc.setup(app()))
+
+			if a.spinning != tc.want {
+				t.Errorf("spinning = %v, want %v", a.spinning, tc.want)
+			}
+			if armed := cmd != nil; armed != tc.want {
+				t.Errorf("armed a tick = %v, want %v", armed, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheAccountsScreensReadCarriesTheSpinnersFrame(t *testing.T) {
+	next, _ := app().Update(msg.OpenAccounts{})
+	a, _ := spun(next.(App))
+
+	want := busyLine(a, "Reading the claude accounts")
+	if content := ansi.Strip(a.View().Content); !strings.Contains(content, want) {
+		t.Errorf("the view does not read %q:\n%s", want, content)
 	}
 }

@@ -133,7 +133,7 @@ func TestTheRowsSayWhichAccountIsTheDefaultWhichRunsNextAndWhichIsLimited(t *tes
 	for _, want := range []string{
 		"> 1. /opt/claude-max (me@home.example Max) default · over its usage limit until Dec 19 3:00 AM",
 		"  2. /opt/claude-automation next review",
-		"  3. default",
+		"  3. default (claude's own login)",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view lacks %q:\n%s", want, view)

@@ -39,7 +39,7 @@ var (
 	Dashboard = []Entry{
 		{Key: "n", Short: "new", Long: "start a new review"},
 		{Key: "i", Short: "requests", Long: "list the pull requests waiting on your review"},
-		{Key: "c", Short: "account", Long: "choose the claude account new reviews run under"},
+		{Key: "c", Short: "account", Long: "choose the default claude account"},
 		{Key: "enter", Short: "open", Long: "open the review session, or a session about the notes when there is none"},
 		{Key: "s", Short: "submit", Long: "submit your pending review"},
 		{Key: "v", Short: "notes", Long: "view the review notes"},

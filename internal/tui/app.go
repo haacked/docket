@@ -358,6 +358,7 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case msg.UseAccount:
+		a.err = nil
 		return a, a.useAccount(message.Dir)
 
 	case accountUsedMsg:
@@ -371,12 +372,13 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			a.screen = msg.Dashboard
 		}
 		a.status = a.describeUse(message)
-		if a.dryRun || message.use.Unchanged {
+		if message.account == nil {
 			return a, nil
 		}
 		// The rotation changed, so the title line's account is stale. A read
 		// that began before the save describes the old rotation and is dropped.
-		return a, a.loadAccount()
+		read := *message.account
+		return a, func() tea.Msg { return read }
 
 	case msg.PrefillReview:
 		a.screen = msg.NewReview
@@ -1163,14 +1165,17 @@ func (a App) reload() tea.Cmd {
 
 func (a App) loadAccount() tea.Cmd {
 	svc := a.svc
-	return func() tea.Msg {
-		// The rotation is read before the pick, so a reload in between drops
-		// a read that may have picked from the new rotation, and never keeps
-		// one that picked from the old.
-		rotation := svc.Config().ClaudeAccounts()
-		choice, err := svc.NextAccount(context.Background())
-		return accountMsg{rotation: rotation, choice: choice, names: svc.AccountNames(), err: err}
-	}
+	return func() tea.Msg { return readAccount(svc) }
+}
+
+// readAccount reads the account the next review runs under.
+func readAccount(svc *session.Service) accountMsg {
+	// The rotation is read before the pick, so a reload in between drops a
+	// read that may have picked from the new rotation, and never keeps one
+	// that picked from the old.
+	rotation := svc.Config().ClaudeAccounts()
+	choice, err := svc.NextAccount(context.Background())
+	return accountMsg{rotation: rotation, choice: choice, names: svc.AccountNames(), err: err}
 }
 
 func (a App) reconcile() tea.Cmd {
@@ -1329,15 +1334,22 @@ func (a App) useAccount(dir string) tea.Cmd {
 	if dir == "" {
 		name = account.DefaultName
 	}
+	dryRun := a.dryRun
 	return func() tea.Msg {
 		result, err := use(context.Background(), name)
-		return accountUsedMsg{use: result, err: err}
+		used := accountUsedMsg{use: result, err: err}
+		if err == nil && !dryRun && !result.Unchanged {
+			read := readAccount(svc)
+			used.account = &read
+		}
+		return used
 	}
 }
 
 // describeUse is the status line after a change to the default account. It says
-// when the new default is over its usage limit, because the next review then
-// runs under another account although the default changed.
+// when the new default is over its usage limit. After a save it reads that from
+// the pick the save's command made, because the screen's rows carry only the
+// recorded limit for an account after the pick, and that limit may have lifted.
 func (a App) describeUse(used accountUsedMsg) string {
 	dir := used.use.Target.Dir
 	row := accounts.Row{Dir: dir}
@@ -1359,8 +1371,16 @@ func (a App) describeUse(used accountUsedMsg) string {
 			line += ". config.toml names the default from now on, so CLAUDE_CONFIG_DIR no longer picks it"
 		}
 	}
-	if row.Until.After(time.Now()) {
-		line += fmt.Sprintf(". It is over its usage limit until %s, so new reviews run under the next account in the rotation until then", account.When(row.Until))
+	switch next := used.account; {
+	case next == nil || next.err != nil:
+		if row.Until.After(time.Now()) {
+			line += fmt.Sprintf(". It is over its usage limit until %s, so new reviews run under the next account in the rotation until then", account.When(row.Until))
+		}
+	case next.choice.Account != dir:
+		pick := accounts.Row{Dir: next.choice.Account, Label: next.names[next.choice.Account]}
+		line += ". It is over its usage limit, so new reviews run under " + pick.Name() + " until it resets"
+	case next.choice.Limited():
+		line += fmt.Sprintf(". It is over its usage limit until %s, and so is every other account, so new reviews still run under it", account.When(next.choice.Until))
 	}
 	return line
 }
