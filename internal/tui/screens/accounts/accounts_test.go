@@ -131,7 +131,7 @@ func TestTheRowsSayWhichAccountIsTheDefaultWhichRunsNextAndWhichIsLimited(t *tes
 	view := ansi.Strip(m.View())
 
 	for _, want := range []string{
-		"> 1. /opt/claude-max (me@home.example Max) default · over its limit until Dec 19 3:00 AM",
+		"> 1. /opt/claude-max (me@home.example Max) default · over its usage limit until Dec 19 3:00 AM",
 		"  2. /opt/claude-automation next review",
 		"  3. default",
 	} {

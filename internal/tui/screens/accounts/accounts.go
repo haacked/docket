@@ -39,12 +39,7 @@ type Row struct {
 }
 
 // Name is how the screen and the status line show the account.
-func (r Row) Name() string {
-	if r.Label == "" {
-		return account.Name(r.Dir)
-	}
-	return fmt.Sprintf("%s (%s)", account.Name(r.Dir), r.Label)
-}
+func (r Row) Name() string { return account.Describe(r.Dir, r.Label) }
 
 type Model struct {
 	Rows   []Row
@@ -78,14 +73,6 @@ func (m Model) SetRotation(rows []Row, err error) Model {
 	return m
 }
 
-// Selected is the row under the cursor.
-func (m Model) Selected() (Row, bool) {
-	if m.Cursor >= len(m.Rows) {
-		return Row{}, false
-	}
-	return m.Rows[m.Cursor], true
-}
-
 func (m Model) Update(message tea.Msg) (Model, tea.Cmd) {
 	key, ok := message.(tea.KeyPressMsg)
 	if !ok {
@@ -105,12 +92,11 @@ func (m Model) Update(message tea.Msg) (Model, tea.Cmd) {
 	case "G", "end":
 		m.Cursor = max(0, len(m.Rows)-1)
 	case "enter":
-		row, ok := m.Selected()
-		if m.Busy || !ok {
+		if m.Busy || m.Cursor >= len(m.Rows) {
 			return m, nil
 		}
 		m.Busy = true
-		return m, msg.Send(msg.UseAccount{Dir: row.Dir})
+		return m, msg.Send(msg.UseAccount{Dir: m.Rows[m.Cursor].Dir})
 	case "esc":
 		return m, msg.Send(msg.Goto{Screen: msg.Dashboard})
 	case "?":
@@ -120,7 +106,7 @@ func (m Model) Update(message tea.Msg) (Model, tea.Cmd) {
 }
 
 func (m Model) View() string {
-	if m.Loading && len(m.Rows) == 0 {
+	if m.Loading {
 		return m.Spinner.Render("Reading the claude accounts")
 	}
 	width := format.Width(m.Width)
@@ -164,7 +150,7 @@ func (m Model) row(i int, r Row, selected bool, width int) string {
 		notes = append(notes, "next review")
 	}
 	if !r.Until.IsZero() {
-		notes = append(notes, "over its limit until "+account.When(r.Until))
+		notes = append(notes, "over its usage limit until "+account.When(r.Until))
 	}
 	left, fitted := format.Row(fmt.Sprintf("%s%d. ", cursor, i+1), r.Name(), strings.Join(notes, " · "), width)
 	if fitted == "" {

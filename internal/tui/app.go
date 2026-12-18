@@ -1090,7 +1090,8 @@ func (a App) report(line string, after bool) App {
 // failure that cleared it would let a second enter check and start the same
 // batch. The teams screen's Loading and Busy are exceptions too, because the read
 // and the save of the user's teams each answer with their own message even when
-// they fail. The accounts screen's are exceptions for the same reason. resetBusy also leaves the line of work in flight, which only that
+// they fail. The accounts screen's Loading and Busy are exceptions for the same
+// reason. resetBusy also leaves the line of work in flight, which only that
 // work's own failure clears.
 func (a App) resetBusy(err error) App {
 	a.err = err
@@ -1330,7 +1331,7 @@ func (a App) useAccount(dir string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		result, err := use(context.Background(), name)
-		return accountUsedMsg{dir: dir, use: result, err: err}
+		return accountUsedMsg{use: result, err: err}
 	}
 }
 
@@ -1338,8 +1339,9 @@ func (a App) useAccount(dir string) tea.Cmd {
 // when the new default is over its usage limit, because the next review then
 // runs under another account although the default changed.
 func (a App) describeUse(used accountUsedMsg) string {
-	row := accounts.Row{Dir: used.dir}
-	if i := slices.IndexFunc(a.accts.Rows, func(r accounts.Row) bool { return r.Dir == used.dir }); i >= 0 {
+	dir := used.use.Target.Dir
+	row := accounts.Row{Dir: dir}
+	if i := slices.IndexFunc(a.accts.Rows, func(r accounts.Row) bool { return r.Dir == dir }); i >= 0 {
 		row = a.accts.Rows[i]
 	}
 	var line string

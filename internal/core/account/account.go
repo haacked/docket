@@ -168,6 +168,15 @@ func Name(dir string) string {
 	return dir
 }
 
+// Describe is how docket shows an account dir beside who it is signed in as.
+// With an empty label, it is the dir's Name.
+func Describe(dir, label string) string {
+	if label == "" {
+		return Name(dir)
+	}
+	return fmt.Sprintf("%s (%s)", Name(dir), label)
+}
+
 // Names maps account dirs to how docket shows them.
 type Names map[string]string
 

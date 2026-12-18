@@ -119,10 +119,7 @@ func statusOf(rot session.Rotation, dir string) session.AccountStatus {
 }
 
 func describe(a session.AccountStatus) string {
-	if a.Label == "" {
-		return account.Name(a.Dir)
-	}
-	return fmt.Sprintf("%s (%s)", account.Name(a.Dir), a.Label)
+	return account.Describe(a.Dir, a.Label)
 }
 
 func headSource(source config.HeadSource) string {

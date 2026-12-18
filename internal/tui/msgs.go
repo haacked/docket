@@ -186,12 +186,11 @@ type rotationLoadedMsg struct {
 	err  error
 }
 
-// accountUsedMsg reports what making the account at dir the default did, or why
-// it failed. In a dry run it reports what docket would have written. It answers
+// accountUsedMsg reports what making an account the default did, or why it
+// failed. In a dry run it reports what docket would have written. It answers
 // even when it fails, which is what lets resetBusy leave the accounts screen's
 // Busy alone.
 type accountUsedMsg struct {
-	dir string
 	use session.AccountUse
 	err error
 }
