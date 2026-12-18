@@ -164,7 +164,7 @@ func TestFormatRotationDoesNotCreditConfigTomlForClaudesDefault(t *testing.T) {
 
 	out := formatRotation(rot)
 
-	if line := lineWith(out, "default:"); strings.Contains(line, "from ") || !strings.Contains(line, "claude's own login, because") {
+	if line := lineWith(out, "default:"); strings.Contains(line, "from ") || !strings.Contains(line, "default (claude's own login") || !strings.Contains(line, "because neither") {
 		t.Errorf("default line = %q, want it to say claude's own login heads the rotation\n%s", line, out)
 	}
 }

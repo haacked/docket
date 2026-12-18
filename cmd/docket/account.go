@@ -40,10 +40,7 @@ func runAccount(ctx context.Context, w io.Writer, opts flags, svc *session.Servi
 }
 
 func formatUse(use session.AccountUse, path string, dryRun bool) string {
-	name := account.Name(use.Target.Dir)
-	if use.Target.Dir == "" {
-		name += " (claude's own login)"
-	}
+	name := account.Describe(use.Target.Dir, "")
 	if use.Unchanged {
 		return name + " is already the default account.\n"
 	}
@@ -127,7 +124,7 @@ func headSource(source config.HeadSource) string {
 	case config.HeadEnvironment:
 		return "from CLAUDE_CONFIG_DIR, because config.toml sets no claude_config_dir"
 	case config.HeadClaudeDefault:
-		return "claude's own login, because neither config.toml nor CLAUDE_CONFIG_DIR names an account"
+		return "because neither config.toml nor CLAUDE_CONFIG_DIR names an account"
 	}
 	return "from config.toml"
 }

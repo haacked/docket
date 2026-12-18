@@ -38,16 +38,8 @@ type Row struct {
 	Next bool
 }
 
-// Name is how the screen and the status line show the account. claude's own
-// login is named "default", which reads like the default account. Its name
-// therefore adds "claude's own login", as docket account use does.
-func (r Row) Name() string {
-	label := r.Label
-	if r.Dir == "" {
-		label = strings.TrimSuffix("claude's own login, "+r.Label, ", ")
-	}
-	return account.Describe(r.Dir, label)
-}
+// Name is how the screen and the status line show the account.
+func (r Row) Name() string { return account.Describe(r.Dir, r.Label) }
 
 type Model struct {
 	Rows   []Row

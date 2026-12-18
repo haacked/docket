@@ -50,14 +50,8 @@ claude_fallback_config_dirs = ["` + automationDir + `", "~/.claude"]
 	return New(svc, svc.Config(), "", dryRun), svc
 }
 
-// limit records a usage limit on dir that resets in five hours.
-func limit(t *testing.T, svc *session.Service, dir string) time.Time {
-	t.Helper()
-	return limitFor(t, svc, dir, 5*time.Hour)
-}
-
-// limitFor records a usage limit on dir that resets after d.
-func limitFor(t *testing.T, svc *session.Service, dir string, d time.Duration) time.Time {
+// limit records a usage limit on dir that resets after d.
+func limit(t *testing.T, svc *session.Service, dir string, d time.Duration) time.Time {
 	t.Helper()
 	until := time.Now().Add(d).Truncate(time.Second)
 	if err := account.Append(svc.Paths.Limits, account.Limit{Account: dir, At: time.Now(), Until: until}); err != nil {
@@ -96,7 +90,7 @@ func TestCOnTheDashboardOpensTheAccountsScreen(t *testing.T) {
 
 func TestOpeningTheAccountsScreenReadsTheRotation(t *testing.T) {
 	a, svc := accountsApp(t, false)
-	until := limit(t, svc, maxDir)
+	until := limit(t, svc, maxDir, 5*time.Hour)
 	profile := `{"oauthAccount":{"emailAddress":"me@home.example","organizationType":"claude_max"}}`
 	if err := os.WriteFile(svc.Config().ClaudeLoginFile(""), []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
@@ -147,9 +141,7 @@ func TestEnterMakesTheAccountTheDefaultInConfigToml(t *testing.T) {
 		t.Errorf("status = %q, want %q", a.status, want)
 	}
 	// The title line's account follows the new rotation.
-	read := only[accountMsg](t, cmd)
-	next, _ = a.Update(read)
-	if got := next.(App).next; got == nil || got.choice.Account != automationDir {
+	if got := a.next; got == nil || got.choice.Account != automationDir {
 		t.Errorf("next = %+v, want the automation account", got)
 	}
 }
@@ -199,7 +191,7 @@ func TestADryRunWritesNothingAndSaysWhatItWouldWrite(t *testing.T) {
 // its limit, so the next review runs under another.
 func TestTheStatusSaysWhenTheDefaultIsOverItsLimit(t *testing.T) {
 	a, svc := accountsApp(t, false)
-	until := limit(t, svc, maxDir)
+	until := limit(t, svc, maxDir, 5*time.Hour)
 	a = onAccounts(t, a)
 
 	next, cmd := a.Update(msg.UseAccount{Dir: maxDir})
@@ -271,12 +263,7 @@ func TestASaveThatAnswersAfterEscKeepsTheScreen(t *testing.T) {
 func TestASaveAfterARefusedOneShowsItsOwnStatus(t *testing.T) {
 	a, _ := accountsApp(t, false)
 	a = onAccounts(t, a)
-	next, cmd := a.Update(msg.UseAccount{Dir: "/opt/claude-nobody"})
-	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
-
-	next, cmd = next.(App).Update(msg.UseAccount{Dir: automationDir})
-	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
-	a = next.(App)
+	a = saveAccount(t, saveAccount(t, a, "/opt/claude-nobody"), automationDir)
 
 	if a.err != nil {
 		t.Errorf("err = %v, want the refusal cleared by the save that worked", a.err)
@@ -297,7 +284,7 @@ func saveAccount(t *testing.T, a App, dir string) App {
 
 func TestTheStatusNamesTheAccountTheNextReviewRunsUnder(t *testing.T) {
 	a, svc := accountsApp(t, false)
-	limit(t, svc, automationDir)
+	limit(t, svc, automationDir, 5*time.Hour)
 	a = onAccounts(t, a)
 
 	a = saveAccount(t, a, automationDir)
@@ -312,9 +299,9 @@ func TestTheStatusNamesTheAccountTheNextReviewRunsUnder(t *testing.T) {
 // first, which can be the new default.
 func TestTheStatusSaysWhenEveryAccountIsOverItsLimit(t *testing.T) {
 	a, svc := accountsApp(t, false)
-	limit(t, svc, maxDir)
-	until := limitFor(t, svc, automationDir, 2*time.Hour)
-	limit(t, svc, "")
+	limit(t, svc, maxDir, 5*time.Hour)
+	until := limit(t, svc, automationDir, 2*time.Hour)
+	limit(t, svc, "", 5*time.Hour)
 	a = onAccounts(t, a)
 
 	a = saveAccount(t, a, automationDir)
@@ -344,7 +331,7 @@ func (f freeUsage) SignedIn(context.Context, string) bool { return false }
 func TestTheStatusLeavesOutALimitThatHasLifted(t *testing.T) {
 	a, svc := accountsApp(t, false)
 	svc.Usage = freeUsage{automationDir: true}
-	limit(t, svc, automationDir)
+	limit(t, svc, automationDir, 5*time.Hour)
 	a = onAccounts(t, a)
 	if a.accts.Rows[1].Until.IsZero() {
 		t.Fatalf("rows = %+v, want the recorded limit on the automation account", a.accts.Rows)
@@ -383,46 +370,6 @@ claude_fallback_config_dirs = ["` + maxDir + `", "` + automationDir + `"]
 		if a.status != tc.want {
 			t.Errorf("dry run %v: status = %q,\nwant %q", tc.dryRun, a.status, tc.want)
 		}
-	}
-}
-
-func TestTheSpinnerTurnsWhileTheAccountsScreenWorks(t *testing.T) {
-	tests := []struct {
-		name  string
-		setup func(App) App
-		want  bool
-	}{
-		{"reading the rotation", func(a App) App {
-			a.screen = msg.Accounts
-			a.accts.Loading = true
-			return a
-		}, true},
-		{"saving", func(a App) App {
-			a.screen = msg.Accounts
-			a.accts.Busy = true
-			return a
-		}, true},
-		{"reading the rotation behind the dashboard", func(a App) App {
-			a.accts.Loading = true
-			return a
-		}, false},
-		{"idle", func(a App) App {
-			a.screen = msg.Accounts
-			return a
-		}, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			a, cmd := nudge(tc.setup(app()))
-
-			if a.spinning != tc.want {
-				t.Errorf("spinning = %v, want %v", a.spinning, tc.want)
-			}
-			if armed := cmd != nil; armed != tc.want {
-				t.Errorf("armed a tick = %v, want %v", armed, tc.want)
-			}
-		})
 	}
 }
 

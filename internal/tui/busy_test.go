@@ -81,6 +81,24 @@ func TestTheSpinnerStartsOnlyForWorkOnTheScreenOnDisplay(t *testing.T) {
 			a.reqs.Loading = true
 			return a
 		}, false},
+		{"the accounts screen reading the rotation", func(a App) App {
+			a.screen = msg.Accounts
+			a.accts.Loading = true
+			return a
+		}, true},
+		{"the accounts screen saving", func(a App) App {
+			a.screen = msg.Accounts
+			a.accts.Busy = true
+			return a
+		}, true},
+		{"the accounts screen reading behind the dashboard", func(a App) App {
+			a.accts.Loading = true
+			return a
+		}, false},
+		{"the accounts screen idle", func(a App) App {
+			a.screen = msg.Accounts
+			return a
+		}, false},
 		{"a busy row behind the submit screen", func(a App) App {
 			a.screen = msg.Submit
 			a.dash.Busy["rec-1"] = "submitting"

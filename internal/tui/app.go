@@ -377,8 +377,7 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// The rotation changed, so the title line's account is stale. A read
 		// that began before the save describes the old rotation and is dropped.
-		read := *message.account
-		return a, func() tea.Msg { return read }
+		return a.update(*message.account)
 
 	case msg.PrefillReview:
 		a.screen = msg.NewReview
@@ -1377,8 +1376,8 @@ func (a App) describeUse(used accountUsedMsg) string {
 			line += fmt.Sprintf(". It is over its usage limit until %s, so new reviews run under the next account in the rotation until then", account.When(row.Until))
 		}
 	case next.choice.Account != dir:
-		pick := accounts.Row{Dir: next.choice.Account, Label: next.names[next.choice.Account]}
-		line += ". It is over its usage limit, so new reviews run under " + pick.Name() + " until it resets"
+		pick := account.Describe(next.choice.Account, next.names[next.choice.Account])
+		line += ". It is over its usage limit, so new reviews run under " + pick + " until it resets"
 	case next.choice.Limited():
 		line += fmt.Sprintf(". It is over its usage limit until %s, and so is every other account, so new reviews still run under it", account.When(next.choice.Until))
 	}

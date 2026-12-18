@@ -169,8 +169,16 @@ func Name(dir string) string {
 }
 
 // Describe is how docket shows an account dir beside who it is signed in as.
-// With an empty label, it is the dir's Name.
+// claude's own login is named DefaultName, which reads like the default
+// account. Its description therefore also says that it is claude's own login.
 func Describe(dir, label string) string {
+	if dir == "" {
+		if label == "" {
+			label = "claude's own login"
+		} else {
+			label = "claude's own login, " + label
+		}
+	}
 	if label == "" {
 		return Name(dir)
 	}
