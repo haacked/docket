@@ -50,14 +50,12 @@ claude_fallback_config_dirs = ["` + automationDir + `", "~/.claude"]
 	return New(svc, svc.Config(), "", dryRun), svc
 }
 
-// limit records a usage limit on dir that resets after d.
-func limit(t *testing.T, svc *session.Service, dir string, d time.Duration) time.Time {
+// limit records a usage limit on dir that resets at until.
+func limit(t *testing.T, svc *session.Service, dir string, until time.Time) {
 	t.Helper()
-	until := time.Now().Add(d).Truncate(time.Second)
 	if err := account.Append(svc.Paths.Limits, account.Limit{Account: dir, At: time.Now(), Until: until}); err != nil {
 		t.Fatal(err)
 	}
-	return until
 }
 
 func rotationKeys(t *testing.T, path string) (head string, fallbacks []string) {
@@ -90,7 +88,8 @@ func TestCOnTheDashboardOpensTheAccountsScreen(t *testing.T) {
 
 func TestOpeningTheAccountsScreenReadsTheRotation(t *testing.T) {
 	a, svc := accountsApp(t, false)
-	until := limit(t, svc, maxDir, 5*time.Hour)
+	until := time.Now().Add(5 * time.Hour).Truncate(time.Second)
+	limit(t, svc, maxDir, until)
 	profile := `{"oauthAccount":{"emailAddress":"me@home.example","organizationType":"claude_max"}}`
 	if err := os.WriteFile(svc.Config().ClaudeLoginFile(""), []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
@@ -282,7 +281,10 @@ func (f freeUsage) SignedIn(context.Context, string) bool { return false }
 // after the choice. A dry run reads no pick, so it states only the limit.
 func TestTheStatusSaysWhereNewReviewsRunAfterAChoice(t *testing.T) {
 	const later, sooner = 5 * time.Hour, 2 * time.Hour
-	at := func(d time.Duration) string { return account.When(time.Now().Add(d).Truncate(time.Second)) }
+	// Every row reads one instant, so the expected reset and the recorded one
+	// cannot fall on either side of a minute.
+	now := time.Now().Truncate(time.Second)
+	at := func(d time.Duration) string { return account.When(now.Add(d)) }
 	tests := []struct {
 		name   string
 		dryRun bool
@@ -339,7 +341,7 @@ func TestTheStatusSaysWhereNewReviewsRunAfterAChoice(t *testing.T) {
 			}
 			svc.Usage = free
 			for dir, d := range tc.limits {
-				limit(t, svc, dir, d)
+				limit(t, svc, dir, now.Add(d))
 			}
 			a = onAccounts(t, a)
 			if tc.breakLog {
@@ -358,37 +360,86 @@ func TestTheStatusSaysWhereNewReviewsRunAfterAChoice(t *testing.T) {
 	}
 }
 
-// A save that answers while help is open over the accounts screen does not
-// send the user back to the rows read before the save.
-func TestASaveLeavesNoScreenShowingTheRowsItReplaced(t *testing.T) {
+// settle runs cmd and hands each message it sends back to the root, until no
+// command is left.
+func settle(a App, cmd tea.Cmd) App {
+	for _, m := range drain(cmd) {
+		next, more := a.Update(m)
+		a = settle(next.(App), more)
+	}
+	return a
+}
+
+// After a save, no way back to the accounts screen shows the rows read before
+// the save, whenever help closes.
+func TestNoPathAfterASaveShowsTheRowsItReplaced(t *testing.T) {
+	const (
+		stayOpen = iota
+		closeInFlight
+		// closeTwice presses esc twice before either Goto lands, and the
+		// answer lands between the two.
+		closeTwice
+		closeAfter
+	)
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 	tests := []struct {
-		name       string
-		screen     msg.Screen
-		helpOver   msg.Screen
-		dir        string
-		wantScreen msg.Screen
-		wantReturn msg.Screen
+		name string
+		// screen is the screen help opens over, or the screen on display when
+		// help does not open.
+		screen msg.Screen
+		help   bool
+		close  int
+		dir    string
+		// wantHead is the account the accounts screen's rows lead with.
+		wantHead string
 	}{
-		{name: "the accounts screen", screen: msg.Accounts, dir: automationDir, wantScreen: msg.Dashboard},
-		{name: "help over the accounts screen", screen: msg.Help, helpOver: msg.Accounts, dir: automationDir, wantScreen: msg.Help, wantReturn: msg.Dashboard},
-		{name: "help over the requests screen", screen: msg.Help, helpOver: msg.Requests, dir: automationDir, wantScreen: msg.Help, wantReturn: msg.Requests},
-		{name: "the requests screen", screen: msg.Requests, dir: automationDir, wantScreen: msg.Requests},
-		{name: "a refused save under help", screen: msg.Help, helpOver: msg.Accounts, dir: "/opt/claude-nobody", wantScreen: msg.Help, wantReturn: msg.Accounts},
+		{name: "the accounts screen", screen: msg.Accounts, dir: automationDir},
+		{name: "help over the accounts screen that stays open", screen: msg.Accounts, help: true, close: stayOpen, dir: automationDir, wantHead: automationDir},
+		{name: "help over the accounts screen closed while the answer is in flight", screen: msg.Accounts, help: true, close: closeInFlight, dir: automationDir, wantHead: automationDir},
+		{name: "help over the accounts screen closed twice around the answer", screen: msg.Accounts, help: true, close: closeTwice, dir: automationDir, wantHead: automationDir},
+		{name: "help over the accounts screen closed after the answer", screen: msg.Accounts, help: true, close: closeAfter, dir: automationDir, wantHead: automationDir},
+		{name: "help over the requests screen", screen: msg.Requests, help: true, close: stayOpen, dir: automationDir},
+		{name: "the requests screen", screen: msg.Requests, dir: automationDir},
+		{name: "a refused save under help closed while the answer is in flight", screen: msg.Accounts, help: true, close: closeInFlight, dir: "/opt/claude-nobody", wantHead: maxDir},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := accountsApp(t, false)
 			a = onAccounts(t, a)
 			a.screen = tc.screen
-			a.help = a.help.For(tc.helpOver)
-
-			a = saveAccount(t, a, tc.dir)
-
-			if a.screen != tc.wantScreen {
-				t.Errorf("screen = %v, want %v", a.screen, tc.wantScreen)
+			if tc.help {
+				a = settle(a, func() tea.Msg { return msg.OpenHelp{} })
 			}
-			if tc.screen == msg.Help && a.help.Return != tc.wantReturn {
-				t.Errorf("help returns to %v, want %v", a.help.Return, tc.wantReturn)
+
+			next, save := a.Update(msg.UseAccount{Dir: tc.dir})
+			a = next.(App)
+			var closing tea.Cmd
+			switch tc.close {
+			case closeInFlight:
+				next, closing = a.Update(esc)
+				a = next.(App)
+				a = settle(a, save)
+			case closeTwice:
+				next, first := a.Update(esc)
+				next, closing = next.(App).Update(esc)
+				a = settle(next.(App), first)
+				a = settle(a, save)
+			default:
+				a = settle(a, save)
+			}
+			a = settle(a, closing)
+			if tc.close == closeAfter {
+				next, closing = a.Update(esc)
+				a = settle(next.(App), closing)
+			}
+
+			if tc.screen == msg.Accounts && !tc.help && a.screen != msg.Dashboard {
+				t.Errorf("screen = %v, want the dashboard", a.screen)
+			}
+			if a.screen == msg.Accounts || a.screen == msg.Help && a.help.Return == msg.Accounts {
+				if len(a.accts.Rows) == 0 || a.accts.Rows[0].Dir != tc.wantHead {
+					t.Errorf("the accounts screen shows rows %+v, want them led by %s", a.accts.Rows, tc.wantHead)
+				}
 			}
 		})
 	}

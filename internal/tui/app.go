@@ -367,21 +367,23 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			a.err = message.err
 			return a, nil
 		}
-		// esc lets the user leave while the save runs. Help can sit over the
-		// accounts screen, whose rows predate the save.
+		// esc lets the user leave while the save runs.
 		if a.screen == msg.Accounts {
 			a.screen = msg.Dashboard
-		}
-		if a.help.Return == msg.Accounts {
-			a.help.Return = msg.Dashboard
 		}
 		a.status = a.describeUse(message)
 		if message.account == nil {
 			return a, nil
 		}
+		// The accounts screen reads its rows again. A help close already on its
+		// way back to that screen then never shows the order from before the
+		// save.
+		a.accts = a.accts.Load()
+		reread := a.loadRotation()
 		// The title line takes the pick the save read. A read that began
 		// before the save describes the old rotation and is dropped.
-		return a.update(*message.account)
+		next, cmd := a.update(*message.account)
+		return next, tea.Batch(cmd, reread)
 
 	case msg.PrefillReview:
 		a.screen = msg.NewReview
