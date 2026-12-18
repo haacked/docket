@@ -36,6 +36,8 @@ func helpFor(screen msg.Screen, shown toggles, choosing bool) []help.Entry {
 		return append(slices.Insert(entries, len(entries)-2, toggle("d", "drafts", shown.drafts), toggle("c", "covered", shown.covered), toggle("p", "re-review", shown.rereview)), help.Quit)
 	case msg.Teams:
 		return append(help.Footer(help.Teams), help.Quit)
+	case msg.Accounts:
+		return append(help.Footer(help.Accounts), help.Quit)
 	case msg.Help:
 		return []help.Entry{{Key: "↑/↓", Short: "scroll"}, {Key: "esc/?", Short: "back"}, help.Quit}
 	default:

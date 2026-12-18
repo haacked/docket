@@ -16,6 +16,7 @@ const (
 	Help
 	Requests
 	Teams
+	Accounts
 )
 
 // Goto switches screens.
@@ -108,6 +109,13 @@ type OpenTeams struct{}
 // SaveTeams makes Teams the teams whose review requests the requests screen
 // lists. Each is an "org/team" slug.
 type SaveTeams struct{ Teams []string }
+
+// OpenAccounts asks for the claude accounts in the rotation, read afresh.
+type OpenAccounts struct{}
+
+// UseAccount makes the account whose config dir is Dir the default, at the head
+// of the rotation. An empty Dir is claude's default login.
+type UseAccount struct{ Dir string }
 
 // OpenHelp asks for the full key reference over whatever screen sent it.
 type OpenHelp struct{}

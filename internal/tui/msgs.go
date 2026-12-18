@@ -7,6 +7,8 @@ import (
 	"github.com/haacked/docket/internal/core/pr"
 	"github.com/haacked/docket/internal/core/requests"
 	"github.com/haacked/docket/internal/core/review"
+	"github.com/haacked/docket/internal/core/session"
+	"github.com/haacked/docket/internal/tui/screens/accounts"
 )
 
 // These messages are produced by the root's own commands and consumed by the
@@ -175,6 +177,23 @@ type teamsLoadedMsg struct {
 type teamsSavedMsg struct {
 	teams []string
 	err   error
+}
+
+// rotationLoadedMsg carries the accounts of the rotation for the accounts screen,
+// or why docket could not read them.
+type rotationLoadedMsg struct {
+	rows []accounts.Row
+	err  error
+}
+
+// accountUsedMsg reports what making the account at dir the default did, or why
+// it failed. In a dry run it reports what docket would have written. It answers
+// even when it fails, which is what lets resetBusy leave the accounts screen's
+// Busy alone.
+type accountUsedMsg struct {
+	dir string
+	use session.AccountUse
+	err error
 }
 
 // batchCheckedMsg reports what review each pull request in a batch already has,
