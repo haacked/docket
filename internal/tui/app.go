@@ -30,6 +30,7 @@ import (
 	"github.com/haacked/docket/internal/core/session"
 	"github.com/haacked/docket/internal/tui/format"
 	"github.com/haacked/docket/internal/tui/msg"
+	"github.com/haacked/docket/internal/tui/screens/accounts"
 	"github.com/haacked/docket/internal/tui/screens/dashboard"
 	"github.com/haacked/docket/internal/tui/screens/help"
 	"github.com/haacked/docket/internal/tui/screens/inbox"
@@ -54,6 +55,7 @@ type App struct {
 	help   help.Model
 	reqs   inbox.Model
 	teams  teams.Model
+	accts  accounts.Model
 	// fetched is the last search for review requests. regroup reads it whenever
 	// the records change.
 	fetched *requests.Fetched
@@ -134,6 +136,12 @@ func New(svc *session.Service, cfg config.Config, initialInput string, dryRun bo
 			Dim:      s.Dim,
 			Err:      s.Err,
 		}),
+		accts: accounts.New(accounts.Styles{
+			Row:      s.Row,
+			Selected: s.Selected,
+			Dim:      s.Dim,
+			Err:      s.Err,
+		}),
 	}
 	if initialInput != "" {
 		app.screen = msg.NewReview
@@ -200,6 +208,8 @@ func (a App) busy() bool {
 		return a.reqs.Loading
 	case msg.Teams:
 		return a.teams.Loading || a.teams.Busy
+	case msg.Accounts:
+		return a.accts.Loading || a.accts.Busy
 	}
 	return false
 }
@@ -325,6 +335,55 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		return a.update(msg.RefreshRequests{})
+
+	case msg.OpenAccounts:
+		// The save's answer switches to the dashboard, which would pull the user
+		// off a screen they had opened again.
+		if a.accts.Busy {
+			a.status = "A change to the default claude account is still saving. Press c again once it finishes"
+			return a, nil
+		}
+		// A read still running from an earlier visit answers this one.
+		var read tea.Cmd
+		if !a.accts.Loading {
+			read = a.loadRotation()
+		}
+		a.screen = msg.Accounts
+		a.err = nil
+		a.accts = a.accts.Load()
+		return a, read
+
+	case rotationLoadedMsg:
+		a.accts = a.accts.SetRotation(message.rows, message.err)
+		return a, nil
+
+	case msg.UseAccount:
+		a.err = nil
+		return a, a.useAccount(message.Dir)
+
+	case accountUsedMsg:
+		a.accts.Busy = false
+		if message.err != nil {
+			a.err = message.err
+			return a, nil
+		}
+		// esc lets the user leave while the save runs.
+		if a.screen == msg.Accounts {
+			a.screen = msg.Dashboard
+		}
+		a.status = a.describeUse(message)
+		if message.account == nil {
+			return a, nil
+		}
+		// The accounts screen reads its rows again. A help close already on its
+		// way back to that screen then never shows the order from before the
+		// save.
+		a.accts = a.accts.Load()
+		reread := a.loadRotation()
+		// The title line takes the pick the save read. A read that began
+		// before the save describes the old rotation and is dropped.
+		next, cmd := a.update(*message.account)
+		return next, tea.Batch(cmd, reread)
 
 	case msg.PrefillReview:
 		a.screen = msg.NewReview
@@ -790,6 +849,8 @@ func (a App) routeToScreen(message tea.Msg) (tea.Model, tea.Cmd) {
 		a.reqs, cmd = a.reqs.Update(message)
 	case msg.Teams:
 		a.teams, cmd = a.teams.Update(message)
+	case msg.Accounts:
+		a.accts, cmd = a.accts.Update(message)
 	default:
 		a.dash, cmd = a.dash.Update(message)
 	}
@@ -824,7 +885,7 @@ func exited(launch launchMsg, err error) tea.Msg {
 // margins.
 func (a App) View() tea.View {
 	spin := a.spinner()
-	a.dash.Spinner, a.newrev.Spinner, a.sub.Spinner, a.reqs.Spinner, a.teams.Spinner = spin, spin, spin, spin, spin
+	a.dash.Spinner, a.newrev.Spinner, a.sub.Spinner, a.reqs.Spinner, a.teams.Spinner, a.accts.Spinner = spin, spin, spin, spin, spin, spin
 
 	var body string
 	switch a.screen {
@@ -840,6 +901,8 @@ func (a App) View() tea.View {
 		body = a.reqs.View()
 	case msg.Teams:
 		body = a.teams.View()
+	case msg.Accounts:
+		body = a.accts.View()
 	default:
 		body = a.dash.View()
 	}
@@ -938,6 +1001,7 @@ func (a App) fit() App {
 	a.dash.Width = width
 	a.reqs.Width, a.reqs.Height = width, height
 	a.teams.Width, a.teams.Height = width, height
+	a.accts.Width, a.accts.Height = width, height
 	a.newrev = a.newrev.SetWidth(width)
 	a.sub = a.sub.SetWidth(width)
 	a.help = a.help.SetSize(width, height)
@@ -1033,7 +1097,8 @@ func (a App) report(line string, after bool) App {
 // failure that cleared it would let a second enter check and start the same
 // batch. The teams screen's Loading and Busy are exceptions too, because the read
 // and the save of the user's teams each answer with their own message even when
-// they fail. resetBusy also leaves the line of work in flight, which only that
+// they fail. The accounts screen's Loading and Busy are exceptions for the same
+// reason. resetBusy also leaves the line of work in flight, which only that
 // work's own failure clears.
 func (a App) resetBusy(err error) App {
 	a.err = err
@@ -1105,14 +1170,17 @@ func (a App) reload() tea.Cmd {
 
 func (a App) loadAccount() tea.Cmd {
 	svc := a.svc
-	return func() tea.Msg {
-		// The rotation is read before the pick, so a reload in between drops
-		// a read that may have picked from the new rotation, and never keeps
-		// one that picked from the old.
-		rotation := svc.Config().ClaudeAccounts()
-		choice, err := svc.NextAccount(context.Background())
-		return accountMsg{rotation: rotation, choice: choice, names: svc.AccountNames(), err: err}
-	}
+	return func() tea.Msg { return readAccount(svc) }
+}
+
+// readAccount reads the account the next review runs under.
+func readAccount(svc *session.Service) accountMsg {
+	// The rotation is read before the pick, so a reload in between drops a
+	// read that may have picked from the new rotation, and never keeps one
+	// that picked from the old.
+	rotation := svc.Config().ClaudeAccounts()
+	choice, err := svc.NextAccount(context.Background())
+	return accountMsg{rotation: rotation, choice: choice, names: svc.AccountNames(), err: err}
 }
 
 func (a App) reconcile() tea.Cmd {
@@ -1238,6 +1306,90 @@ func (a App) saveTeams(teams []string) tea.Cmd {
 	return func() tea.Msg {
 		return teamsSavedMsg{teams: teams, err: svc.SaveTeams(teams)}
 	}
+}
+
+// loadRotation reads the rotation for the accounts screen. It writes nothing,
+// so a dry run may run it.
+func (a App) loadRotation() tea.Cmd {
+	svc := a.svc
+	return func() tea.Msg {
+		rot, err := svc.Rotation(context.Background())
+		if err != nil {
+			return rotationLoadedMsg{err: err}
+		}
+		rows := make([]accounts.Row, 0, len(rot.Accounts))
+		for _, acct := range rot.Accounts {
+			rows = append(rows, accounts.Row{Dir: acct.Dir, Label: acct.Label, Until: acct.Until, Next: acct.Dir == rot.Next.Account})
+		}
+		return rotationLoadedMsg{rows: rows}
+	}
+}
+
+// useAccount makes the account at dir the default. A dry run reports what it
+// would write and writes nothing.
+func (a App) useAccount(dir string) tea.Cmd {
+	svc := a.svc
+	use := svc.UseAccount
+	if a.dryRun {
+		use = svc.ExplainUseAccount
+	}
+	// UseAccount resolves the name "default" to claude's default login, and a
+	// path to the account in the rotation with the same dir.
+	name := dir
+	if dir == "" {
+		name = account.DefaultName
+	}
+	dryRun := a.dryRun
+	return func() tea.Msg {
+		result, err := use(context.Background(), name)
+		used := accountUsedMsg{use: result, err: err}
+		if err == nil && !dryRun {
+			read := readAccount(svc)
+			used.account = &read
+		}
+		return used
+	}
+}
+
+// describeUse is the status line after a change to the default account. It says
+// when the new default is over its usage limit. After a save it reads that from
+// the pick the save's command made, because the screen's rows carry only the
+// recorded limit for an account after the pick, and that limit may have lifted.
+// A dry run reads no pick, so its status gives the limit and leaves out where
+// new reviews run.
+func (a App) describeUse(used accountUsedMsg) string {
+	dir := used.use.Target.Dir
+	row := accounts.Row{Dir: dir}
+	if i := slices.IndexFunc(a.accts.Rows, func(r accounts.Row) bool { return r.Dir == dir }); i >= 0 {
+		row = a.accts.Rows[i]
+	}
+	var line string
+	switch {
+	case used.use.Unchanged:
+		line = row.Name() + " is already the default claude account"
+	case a.dryRun:
+		line = "Would make " + row.Name() + " the default claude account in config.toml"
+		if used.use.Pinned {
+			line += ". config.toml would name the default from then on, so CLAUDE_CONFIG_DIR would no longer pick it"
+		}
+	default:
+		line = row.Name() + " is now the default claude account"
+		if used.use.Pinned {
+			line += ". config.toml names the default from now on, so CLAUDE_CONFIG_DIR no longer picks it"
+		}
+	}
+	switch next := used.account; {
+	case next == nil || next.err != nil:
+		if row.Until.After(time.Now()) {
+			line += ". It is over its usage limit until " + account.When(row.Until)
+		}
+	case next.choice.Account != dir:
+		pick := account.Describe(next.choice.Account, next.names[next.choice.Account])
+		line += ". It is over its usage limit, so new reviews run under " + pick + " until it resets"
+	case next.choice.Limited():
+		line += fmt.Sprintf(". It is over its usage limit until %s, and so is every other account, so new reviews still run under it", account.When(next.choice.Until))
+	}
+	return line
 }
 
 // teamList names the teams for the status line.

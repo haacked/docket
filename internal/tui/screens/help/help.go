@@ -31,14 +31,15 @@ type Entry struct {
 	Long  string
 }
 
-// Dashboard, NewReview, Submit, Notes, Requests, and Teams are the per-screen key
-// tables.
+// Dashboard, NewReview, Submit, Notes, Requests, Teams, and Accounts are the
+// per-screen key tables.
 // NewReview and Submit have no entry for ?. Each holds a free-text field, so
 // neither binds it.
 var (
 	Dashboard = []Entry{
 		{Key: "n", Short: "new", Long: "start a new review"},
 		{Key: "i", Short: "requests", Long: "list the pull requests waiting on your review"},
+		{Key: "c", Short: "account", Long: "choose the default claude account"},
 		{Key: "enter", Short: "open", Long: "open the review session, or a session about the notes when there is none"},
 		{Key: "s", Short: "submit", Long: "submit your pending review"},
 		{Key: "v", Short: "notes", Long: "view the review notes"},
@@ -95,6 +96,13 @@ var (
 		{Key: "g/G", Long: "jump to the top or bottom"},
 		{Key: "?", Short: "help", Long: "toggle this help"},
 		{Key: "esc", Short: "back", Long: "back to the review requests without saving"},
+	}
+	Accounts = []Entry{
+		{Key: "enter", Short: "make default", Long: "make the selected account the default, saved to config.toml"},
+		{Key: "j/k ↓/↑", Long: "move the selection"},
+		{Key: "g/G", Long: "jump to the top or bottom"},
+		{Key: "?", Short: "help", Long: "toggle this help"},
+		{Key: "esc", Short: "back", Long: "back to the dashboard without saving"},
 	}
 	everywhere = []Entry{Quit}
 )
@@ -194,6 +202,7 @@ func content(styles Styles) string {
 	section("Notes", Notes)
 	section("Review requests", Requests)
 	section("Teams", Teams)
+	section("Claude accounts", Accounts)
 	section("Everywhere", everywhere)
 
 	return strings.TrimRight(b.String(), "\n")

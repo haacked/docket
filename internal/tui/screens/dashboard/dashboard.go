@@ -157,6 +157,8 @@ func (m Model) handleKey(key tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, msg.Send(msg.Goto{Screen: msg.NewReview})
 	case "i":
 		return m, msg.Send(msg.OpenRequests{})
+	case "c":
+		return m, msg.Send(msg.OpenAccounts{})
 	case "enter":
 		if rec, ok := m.Selected(); ok {
 			return m, msg.Send(msg.Resume{ID: rec.ID})
