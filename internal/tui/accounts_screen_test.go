@@ -187,23 +187,6 @@ func TestADryRunWritesNothingAndSaysWhatItWouldWrite(t *testing.T) {
 	}
 }
 
-// The user's case: the head is already the account they want, but it is over
-// its limit, so the next review runs under another.
-func TestTheStatusSaysWhenTheDefaultIsOverItsLimit(t *testing.T) {
-	a, svc := accountsApp(t, false)
-	until := limit(t, svc, maxDir, 5*time.Hour)
-	a = onAccounts(t, a)
-
-	next, cmd := a.Update(msg.UseAccount{Dir: maxDir})
-	next, _ = next.(App).Update(only[accountUsedMsg](t, cmd))
-	a = next.(App)
-
-	want := maxDir + " is already the default claude account. It is over its usage limit until " + account.When(until) + ", so new reviews run under the next account in the rotation until then"
-	if a.status != want {
-		t.Errorf("status = %q,\nwant %q", a.status, want)
-	}
-}
-
 func TestAFailedSaveStaysOnTheAccountsScreen(t *testing.T) {
 	a, svc := accountsApp(t, false)
 	before, err := os.ReadFile(svc.Paths.Config)
@@ -282,36 +265,6 @@ func saveAccount(t *testing.T, a App, dir string) App {
 	return next.(App)
 }
 
-func TestTheStatusNamesTheAccountTheNextReviewRunsUnder(t *testing.T) {
-	a, svc := accountsApp(t, false)
-	limit(t, svc, automationDir, 5*time.Hour)
-	a = onAccounts(t, a)
-
-	a = saveAccount(t, a, automationDir)
-
-	want := automationDir + " is now the default claude account. It is over its usage limit, so new reviews run under " + maxDir + " until it resets"
-	if a.status != want {
-		t.Errorf("status = %q,\nwant %q", a.status, want)
-	}
-}
-
-// When every account is over its limit, the pick is the account that resets
-// first, which can be the new default.
-func TestTheStatusSaysWhenEveryAccountIsOverItsLimit(t *testing.T) {
-	a, svc := accountsApp(t, false)
-	limit(t, svc, maxDir, 5*time.Hour)
-	until := limit(t, svc, automationDir, 2*time.Hour)
-	limit(t, svc, "", 5*time.Hour)
-	a = onAccounts(t, a)
-
-	a = saveAccount(t, a, automationDir)
-
-	want := automationDir + " is now the default claude account. It is over its usage limit until " + account.When(until) + ", and so is every other account, so new reviews still run under it"
-	if a.status != want {
-		t.Errorf("status = %q,\nwant %q", a.status, want)
-	}
-}
-
 // freeUsage reads the dirs it holds as under their limits and fails for any
 // other dir.
 type freeUsage map[string]bool
@@ -325,22 +278,119 @@ func (f freeUsage) Read(_ context.Context, dir string) (usage.Reading, error) {
 
 func (f freeUsage) SignedIn(context.Context, string) bool { return false }
 
-// The screen reads no usage for an account after the pick, so its row carries
-// the recorded limit. The save reads the usage once the account leads, and a
-// limit that has lifted does not count.
-func TestTheStatusLeavesOutALimitThatHasLifted(t *testing.T) {
-	a, svc := accountsApp(t, false)
-	svc.Usage = freeUsage{automationDir: true}
-	limit(t, svc, automationDir, 5*time.Hour)
-	a = onAccounts(t, a)
-	if a.accts.Rows[1].Until.IsZero() {
-		t.Fatalf("rows = %+v, want the recorded limit on the automation account", a.accts.Rows)
+// The status names the account new reviews run under only from a pick read
+// after the choice. A dry run reads no pick, so it states only the limit.
+func TestTheStatusSaysWhereNewReviewsRunAfterAChoice(t *testing.T) {
+	const later, sooner = 5 * time.Hour, 2 * time.Hour
+	at := func(d time.Duration) string { return account.When(time.Now().Add(d).Truncate(time.Second)) }
+	tests := []struct {
+		name   string
+		dryRun bool
+		// limits maps each limited dir to when its limit resets.
+		limits map[string]time.Duration
+		free   []string
+		// breakLog makes limits.jsonl unreadable after the screen reads it, so
+		// the read after the save fails.
+		breakLog bool
+		target   string
+		want     string
+	}{
+		{name: "a save of an account under its limits", target: automationDir,
+			want: automationDir + " is now the default claude account"},
+		{name: "a save of a limited account while another is free", target: automationDir,
+			limits: map[string]time.Duration{automationDir: later},
+			want:   automationDir + " is now the default claude account. It is over its usage limit, so new reviews run under " + maxDir + " until it resets"},
+		{name: "a save of the limited account that resets first while every account is limited", target: automationDir,
+			limits: map[string]time.Duration{maxDir: later, automationDir: sooner, "": later},
+			want:   automationDir + " is now the default claude account. It is over its usage limit until " + at(sooner) + ", and so is every other account, so new reviews still run under it"},
+		{name: "a save of an account whose recorded limit has lifted", target: automationDir,
+			limits: map[string]time.Duration{automationDir: later}, free: []string{automationDir},
+			want: automationDir + " is now the default claude account"},
+		{name: "a save whose read of the pick fails", target: automationDir,
+			limits: map[string]time.Duration{automationDir: later}, breakLog: true,
+			want: automationDir + " is now the default claude account. It is over its usage limit until " + at(later)},
+		{name: "the default again while it is under its limits", target: maxDir,
+			want: maxDir + " is already the default claude account"},
+		{name: "the default again while it is limited and another is free", target: maxDir,
+			limits: map[string]time.Duration{maxDir: later},
+			want:   maxDir + " is already the default claude account. It is over its usage limit, so new reviews run under " + automationDir + " until it resets"},
+		{name: "the default again while it resets first and every account is limited", target: maxDir,
+			limits: map[string]time.Duration{maxDir: sooner, automationDir: later, "": later},
+			want:   maxDir + " is already the default claude account. It is over its usage limit until " + at(sooner) + ", and so is every other account, so new reviews still run under it"},
+		{name: "the default again whose read of the pick fails", target: maxDir,
+			limits: map[string]time.Duration{maxDir: later}, breakLog: true,
+			want: maxDir + " is already the default claude account. It is over its usage limit until " + at(later)},
+		{name: "a dry run for the default while it is limited", dryRun: true, target: maxDir,
+			limits: map[string]time.Duration{maxDir: later},
+			want:   maxDir + " is already the default claude account. It is over its usage limit until " + at(later)},
+		{name: "a dry run for a limited account while another is free", dryRun: true, target: automationDir,
+			limits: map[string]time.Duration{automationDir: later},
+			want:   "Would make " + automationDir + " the default claude account in config.toml. It is over its usage limit until " + at(later)},
+		{name: "a dry run for the limited account that resets first while every account is limited", dryRun: true, target: automationDir,
+			limits: map[string]time.Duration{maxDir: later, automationDir: sooner, "": later},
+			want:   "Would make " + automationDir + " the default claude account in config.toml. It is over its usage limit until " + at(sooner)},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, svc := accountsApp(t, tc.dryRun)
+			free := freeUsage{}
+			for _, dir := range tc.free {
+				free[dir] = true
+			}
+			svc.Usage = free
+			for dir, d := range tc.limits {
+				limit(t, svc, dir, d)
+			}
+			a = onAccounts(t, a)
+			if tc.breakLog {
+				if err := os.Chmod(svc.Paths.Limits, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(svc.Paths.Limits, 0o600) })
+			}
 
-	a = saveAccount(t, a, automationDir)
+			a = saveAccount(t, a, tc.target)
 
-	if want := automationDir + " is now the default claude account"; a.status != want {
-		t.Errorf("status = %q, want %q", a.status, want)
+			if a.status != tc.want {
+				t.Errorf("status = %q,\nwant %q", a.status, tc.want)
+			}
+		})
+	}
+}
+
+// A save that answers while help is open over the accounts screen does not
+// send the user back to the rows read before the save.
+func TestASaveLeavesNoScreenShowingTheRowsItReplaced(t *testing.T) {
+	tests := []struct {
+		name       string
+		screen     msg.Screen
+		helpOver   msg.Screen
+		dir        string
+		wantScreen msg.Screen
+		wantReturn msg.Screen
+	}{
+		{name: "the accounts screen", screen: msg.Accounts, dir: automationDir, wantScreen: msg.Dashboard},
+		{name: "help over the accounts screen", screen: msg.Help, helpOver: msg.Accounts, dir: automationDir, wantScreen: msg.Help, wantReturn: msg.Dashboard},
+		{name: "help over the requests screen", screen: msg.Help, helpOver: msg.Requests, dir: automationDir, wantScreen: msg.Help, wantReturn: msg.Requests},
+		{name: "the requests screen", screen: msg.Requests, dir: automationDir, wantScreen: msg.Requests},
+		{name: "a refused save under help", screen: msg.Help, helpOver: msg.Accounts, dir: "/opt/claude-nobody", wantScreen: msg.Help, wantReturn: msg.Accounts},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := accountsApp(t, false)
+			a = onAccounts(t, a)
+			a.screen = tc.screen
+			a.help = a.help.For(tc.helpOver)
+
+			a = saveAccount(t, a, tc.dir)
+
+			if a.screen != tc.wantScreen {
+				t.Errorf("screen = %v, want %v", a.screen, tc.wantScreen)
+			}
+			if tc.screen == msg.Help && a.help.Return != tc.wantReturn {
+				t.Errorf("help returns to %v, want %v", a.help.Return, tc.wantReturn)
+			}
+		})
 	}
 }
 

@@ -367,16 +367,20 @@ func (a App) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			a.err = message.err
 			return a, nil
 		}
-		// esc lets the user leave while the save runs.
+		// esc lets the user leave while the save runs. Help can sit over the
+		// accounts screen, whose rows predate the save.
 		if a.screen == msg.Accounts {
 			a.screen = msg.Dashboard
+		}
+		if a.help.Return == msg.Accounts {
+			a.help.Return = msg.Dashboard
 		}
 		a.status = a.describeUse(message)
 		if message.account == nil {
 			return a, nil
 		}
-		// The rotation changed, so the title line's account is stale. A read
-		// that began before the save describes the old rotation and is dropped.
+		// The title line takes the pick the save read. A read that began
+		// before the save describes the old rotation and is dropped.
 		return a.update(*message.account)
 
 	case msg.PrefillReview:
@@ -1337,7 +1341,7 @@ func (a App) useAccount(dir string) tea.Cmd {
 	return func() tea.Msg {
 		result, err := use(context.Background(), name)
 		used := accountUsedMsg{use: result, err: err}
-		if err == nil && !dryRun && !result.Unchanged {
+		if err == nil && !dryRun {
 			read := readAccount(svc)
 			used.account = &read
 		}
@@ -1349,6 +1353,8 @@ func (a App) useAccount(dir string) tea.Cmd {
 // when the new default is over its usage limit. After a save it reads that from
 // the pick the save's command made, because the screen's rows carry only the
 // recorded limit for an account after the pick, and that limit may have lifted.
+// A dry run reads no pick, so its status gives the limit and leaves out where
+// new reviews run.
 func (a App) describeUse(used accountUsedMsg) string {
 	dir := used.use.Target.Dir
 	row := accounts.Row{Dir: dir}
@@ -1373,7 +1379,7 @@ func (a App) describeUse(used accountUsedMsg) string {
 	switch next := used.account; {
 	case next == nil || next.err != nil:
 		if row.Until.After(time.Now()) {
-			line += fmt.Sprintf(". It is over its usage limit until %s, so new reviews run under the next account in the rotation until then", account.When(row.Until))
+			line += ". It is over its usage limit until " + account.When(row.Until)
 		}
 	case next.choice.Account != dir:
 		pick := account.Describe(next.choice.Account, next.names[next.choice.Account])

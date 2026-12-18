@@ -193,7 +193,7 @@ type rotationLoadedMsg struct {
 type accountUsedMsg struct {
 	use session.AccountUse
 	// account is the account the next review runs under, read after a save
-	// that changed config.toml. It is nil otherwise.
+	// that worked. It is nil for a dry run and for a refused save.
 	account *accountMsg
 	err     error
 }
